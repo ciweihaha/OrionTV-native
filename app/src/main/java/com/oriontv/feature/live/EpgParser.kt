@@ -93,7 +93,37 @@ object EpgParser {
         val programmesByChannel: Map<String, List<Programme>>,
         /** channel id → 台名。 */
         val channelNames: Map<String, String>,
-    )
+    ) {
+        /**
+         * 第 89 轮：小写 id → 节目列表索引（首次出现优先，与旧线性扫描
+         * firstOrNull 的大小写不敏感匹配同序）。委托属性不进缓存 JSON，
+         * 缓存格式不变；反序列化后首次查找时懒建。
+         */
+        internal val programmesByLowerId: Map<String, List<Programme>> by lazy(
+            LazyThreadSafetyMode.PUBLICATION,
+        ) {
+            val index = LinkedHashMap<String, List<Programme>>()
+            for ((id, programmes) in programmesByChannel) {
+                index.putIfAbsent(id.lowercase(), programmes)
+            }
+            index
+        }
+
+        /**
+         * 第 89 轮：归一化台名 → 节目列表索引（首次出现优先；无台名的
+         * channel 不进索引，与旧线性扫描跳过 name==null 的条目一致）。
+         */
+        internal val programmesByNormalizedName: Map<String, List<Programme>> by lazy(
+            LazyThreadSafetyMode.PUBLICATION,
+        ) {
+            val index = LinkedHashMap<String, List<Programme>>()
+            for ((id, programmes) in programmesByChannel) {
+                val name = channelNames[id] ?: continue
+                index.putIfAbsent(EpgParser.normalizeName(name), programmes)
+            }
+            index
+        }
+    }
 
     /**
      * 解析 EPG XML。factory 参数仅供单测注入（模拟 Android 解析器行为）；
@@ -192,35 +222,38 @@ object EpgParser {
     }
 
     /**
-     * 第 70 轮：归一化 Regex 只编一次——原来 normalizeName 每调一次都现编；
-     * resolveProgrammes 是逐条目调它（每台名还与 channelName 反复比对），
-     * 换台查一次 EPG 即数千次编译。
+     * 归一化名字：去空白/连字符/下划线 + 小写。
+     * 第 89 轮：手写逐字过滤代替 Regex replace——旧实现每次调用都要
+     * 走正则匹配并分配中间字符串；分隔符集合与正则 `[\s\-_]` 一致
+     *（空格/制表/换行/纵向制表/换页/回车/连字符/下划线）。
      */
-    private val NAME_SEPARATOR_REGEX = Regex("[\\s\\-_]+")
-
-    /** 归一化名字：去空白/连字符/下划线 + 小写。 */
-    fun normalizeName(name: String): String =
-        name.replace(NAME_SEPARATOR_REGEX, "").lowercase()
+    fun normalizeName(name: String): String {
+        val sb = StringBuilder(name.length)
+        for (ch in name) {
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\u000B' ||
+                ch == '\u000C' || ch == '\r' || ch == '-' || ch == '_'
+            ) {
+                continue
+            }
+            sb.append(ch.lowercaseChar())
+        }
+        return sb.toString()
+    }
 
     /**
      * 取某台的节目列表：tvg-id 精确（大小写不敏感；M3U 写 CCTV1、EPG 写 cctv1 时
      * 之前直接对不上）→ 归一化名字匹配。三处查找共用同一逻辑（P2-14）。
-     * 第 70 轮：channelName 只归一化一次——原来在 firstOrNull 里每比一条
-     * 就归一化一次 channelName。
+     * 第 89 轮：大小写不敏感 id 与归一化名字改查 EpgData 的懒建索引——
+     * 旧实现每次查找都线性扫全部 channel 并逐条归一化台名，直播面板
+     * 每行组合都要查 now/next，整表扫描反复发生；索引保持旧扫描的
+     * 首次命中顺序，匹配结果不变。
      */
     private fun resolveProgrammes(data: EpgData, tvgId: String?, channelName: String): List<Programme>? {
         if (tvgId != null) {
             data.programmesByChannel[tvgId]?.let { return it }
-            data.programmesByChannel.entries
-                .firstOrNull { it.key.equals(tvgId, ignoreCase = true) }?.value
-                ?.let { return it }
+            data.programmesByLowerId[tvgId.lowercase()]?.let { return it }
         }
-        val normalizedChannelName = normalizeName(channelName)
-        return data.programmesByChannel.entries
-            .firstOrNull { (channelId, _) ->
-                val name = data.channelNames[channelId]
-                name != null && normalizeName(name) == normalizedChannelName
-            }?.value
+        return data.programmesByNormalizedName[normalizeName(channelName)]
     }
 
     /** 正在播的节目（startAt <= now < endAt），先按 tvg-id 精确，对不上按归一化名字匹配。 */

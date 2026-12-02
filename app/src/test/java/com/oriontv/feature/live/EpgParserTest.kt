@@ -110,6 +110,38 @@ class EpgParserTest {
         assertEquals("cctv1", EpgParser.normalizeName("CCTV-1"))
         assertEquals("广东卫视", EpgParser.normalizeName("广东 卫视"))
         assertEquals("abc", EpgParser.normalizeName("A_B C"))
+        // 第 89 轮手写过滤：制表/换行/回车同样是分隔符（与旧正则 [\s\-_] 一致）。
+        assertEquals("abcd", EpgParser.normalizeName("A\tB\nC\rD"))
+    }
+
+    @Test
+    fun `lookup index keeps first-match order for duplicate ids and names`() {
+        // 第 89 轮：大小写不敏感 id 与归一化名字改查索引——重复键时必须
+        // 与旧线性扫描一样取首次出现的条目；精确 id 仍优先于大小写索引。
+        val first = listOf(programme("first", 0L, 1_000L))
+        val second = listOf(programme("second", 0L, 1_000L))
+        val third = listOf(programme("third", 0L, 1_000L))
+        val fourth = listOf(programme("fourth", 0L, 1_000L))
+        val data = EpgParser.EpgData(
+            programmesByChannel = linkedMapOf(
+                "CCTV1" to first,
+                "cctv1" to second,
+                "gd1" to third,
+                "gd2" to fourth,
+            ),
+            channelNames = linkedMapOf(
+                "CCTV1" to "CCTV-1",
+                "cctv1" to "cctv 1",
+                "gd1" to "广东-卫视",
+                "gd2" to "广东 卫视",
+            ),
+        )
+        // 精确 id 命中第二条（不走大小写索引）。
+        assertEquals(second, EpgParser.programmesFor(data, "cctv1", "不存在的台"))
+        // 大小写不敏感命中时取首次出现的 CCTV1。
+        assertEquals(first, EpgParser.programmesFor(data, "CcTv1", "不存在的台"))
+        // 归一化名字重复时取首次出现的 gd1。
+        assertEquals(third, EpgParser.programmesFor(data, "no-such-id", "广东卫视"))
     }
 
     @Test
