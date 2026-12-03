@@ -123,6 +123,23 @@ object EpgParser {
             }
             index
         }
+
+        /**
+         * 第 90 轮：全表最大 endAt（懒算一次）。hasFutureProgramme 原来
+         * 每次都 any{} 扫全表——有未播完节目时短路快，但全表过期（正是
+         * 缓存新鲜判据要拦的场景）时要把上万条节目全扫完；改查这个
+         * 最大值后判据恒为 O(1)，结果与全表扫描完全一致。委托属性
+         * 不进缓存 JSON，缓存格式不变。
+         */
+        internal val maxEndAt: Long by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            var max = Long.MIN_VALUE
+            for (programmes in programmesByChannel.values) {
+                for (programme in programmes) {
+                    if (programme.endAt > max) max = programme.endAt
+                }
+            }
+            max
+        }
     }
 
     /**
@@ -284,11 +301,18 @@ object EpgParser {
         } else {
             -idx - 2
         }
-        if (lastStart >= 0) {
-            val candidate = list[lastStart]
-            if (candidate.startAt <= nowMs && nowMs < candidate.endAt) return candidate
+        if (lastStart < 0) return null // 全部节目都还没开始，不可能有正在播的
+        val candidate = list[lastStart]
+        if (nowMs < candidate.endAt) return candidate
+        // 第 90 轮：回扫只扫到 lastStart 为止——其后的节目 startAt > now，
+        // 不可能满足 startAt <= now，原来 firstOrNull 把未来节目也逐条
+        // 白扫一遍（节目单空档期每行组合都要付这笔全表扫描）。回扫范围
+        // 内仍取最早命中的一条，与旧语义完全一致。
+        for (i in 0..lastStart) {
+            val programme = list[i]
+            if (nowMs < programme.endAt) return programme
         }
-        return list.firstOrNull { it.startAt <= nowMs && nowMs < it.endAt }
+        return null
     }
 
     /** 第 70 轮：下一档 = 第一个 startAt > now 的节目，二分定位（startAt == now 的多条都跳过）。 */
@@ -318,9 +342,8 @@ object EpgParser {
      * 现在没有任何 endAt > now 的节目时按失败处理，不落盘、置 loadFailed。
      */
     fun hasFutureProgramme(data: EpgData, nowMs: Long): Boolean =
-        data.programmesByChannel.values.any { programmes ->
-            programmes.any { it.endAt > nowMs }
-        }
+        // 第 90 轮：查懒算的 maxEndAt，不再每次全表扫描（见 EpgData.maxEndAt）。
+        data.maxEndAt > nowMs
 
     /**
      * EPG 缓存新鲜判据（plan §4.3 / 天光 v2.2.20 教训）：

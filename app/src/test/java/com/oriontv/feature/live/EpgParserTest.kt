@@ -273,6 +273,23 @@ class EpgParserTest {
     }
 
     @Test
+    fun `hasFutureProgramme uses latest endAt even when a later programme ends earlier`() {
+        // 第 90 轮：判据改查懒算的 maxEndAt——重叠节目里先开始的播得更久时，
+        // 后开始那条播完后仍应判新鲜（与旧全表扫描一致）。
+        val data = EpgParser.EpgData(
+            programmesByChannel = mapOf(
+                "cctv1" to listOf(
+                    EpgParser.Programme("cctv1", "长节目", 0L, 100L),
+                    EpgParser.Programme("cctv1", "短节目", 50L, 60L),
+                ),
+            ),
+            channelNames = mapOf("cctv1" to "CCTV1"),
+        )
+        assertTrue(EpgParser.hasFutureProgramme(data, 70L))
+        assertFalse(EpgParser.hasFutureProgramme(data, 100L))
+    }
+
+    @Test
     fun `parse truncates programmes over MAX_PROGRAMMES`() {
         // D9-P2-4：与 M3U 的 MAX_CHANNELS=20_000 对称——超限截断，不静默丢数据（记日志）。
         // 每条 1 分钟依次排开（跨天进位，保证 start/stop 合法、不被 endAt <= startAt 丢弃）。

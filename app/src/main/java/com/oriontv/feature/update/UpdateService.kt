@@ -9,6 +9,9 @@ import java.security.MessageDigest
  * 不匹配拒绝安装。下载/校验/安装流程见 [UpdateDownloader] 与 [UpdateViewModel]。
  */
 object UpdateService {
+    /** 第 90 轮：空白分隔 Regex 只编一次，不再每次解析 .sha256 现编。 */
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     /** 冷启动静默检查间隔 12 小时（plan §5.6：须等 lastCheckTime 读回后再算）。 */
     const val SILENT_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000L
 
@@ -33,7 +36,7 @@ object UpdateService {
         // 有的 .sha256 带 UTF-8 BOM（\uFEFF），trim 去不掉，先去 BOM 再 trim。
         val trimmed = content.trimStart('\uFEFF').trim()
         if (trimmed.isEmpty()) return null
-        val firstToken = trimmed.split(Regex("\\s+")).firstOrNull().orEmpty()
+        val firstToken = trimmed.split(WHITESPACE_REGEX).firstOrNull().orEmpty()
         return firstToken.ifEmpty { null }
     }
 

@@ -392,6 +392,9 @@ internal suspend fun readBodyCapped(response: okhttp3.Response, maxBytes: Long):
  * 里的 encoding，同样中招）。顺序：BOM → Content-Type charset → XML 声明
  * encoding → 严格 UTF-8 → 回退 GBK。纯函数，可单测。
  */
+/** 第 90 轮：XML 声明 encoding 的 Regex 只编一次，不再每次解码现编。 */
+private val XML_ENCODING_REGEX = Regex("""<\?xml[^>]*encoding=["']([^"']+)["']""")
+
 internal fun decodeBodyBytes(bytes: ByteArray, contentType: String?): String {
     // BOM：UTF-8 / UTF-16LE / UTF-16BE。
     if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() &&
@@ -424,7 +427,7 @@ internal fun decodeBodyBytes(bytes: ByteArray, contentType: String?): String {
     // XML 声明里的 encoding（如 <?xml version="1.0" encoding="GBK"?>）：
     // 按 Latin-1 读前 512 字节找声明（字节与字符 1:1，不会误切多字节字符）。
     val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.ISO_8859_1)
-    val xmlEncoding = Regex("""<\?xml[^>]*encoding=["']([^"']+)["']""")
+    val xmlEncoding = XML_ENCODING_REGEX
         .find(head)?.groupValues?.getOrNull(1)
     if (xmlEncoding != null) {
         try {
