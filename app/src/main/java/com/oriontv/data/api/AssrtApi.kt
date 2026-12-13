@@ -4,6 +4,8 @@ import com.oriontv.feature.play.isSubtitleZip
 import com.oriontv.feature.play.isSupportedSubtitleFile
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -18,10 +20,16 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** Assrt 在线搜字幕的一条搜索结果（搜索接口返回的 sub）。 */
 data class AssrtSubtitle(
@@ -68,11 +76,15 @@ class AssrtApi @Inject constructor(
         const val SEARCH_COUNT = 15
         /** 单次请求超时（毫秒）；在线搜字幕是用户主动操作，15 秒够用。 */
         const val REQUEST_TIMEOUT_MS = 15_000L
+        /** Assrt JSON 响应上限，与 MoonTV 接口共用 2MB 上限。 */
+        const val MAX_RESPONSE_BYTES = ApiClient.MAX_BODY_BYTES
+        /** 字幕下载与解压后单文件上限：正常字幕远小于此，超限按异常源处理。 */
+        const val MAX_SUBTITLE_BYTES = 20L * 1024 * 1024
 
         /**
          * 搜索响应解析（可单测）：status 非 0 抛 IOException（errmsg/message）；
          * 只留 id>0 且有文件（无 filelist 时认为有文件，有 filelist 时至少一项
-         * 是支持的字幕）；展示名按 native_name/title/filename/videoname 取首个非空。
+         * 是可下载字幕或 zip）；展示名按 native_name/title/filename/videoname 取首个非空。
          */
         fun parseSearchResponse(json: Json, text: String): List<AssrtSubtitle> {
             val root = json.parseToJsonElement(text).jsonObject
@@ -84,9 +96,14 @@ class AssrtApi @Inject constructor(
                 if (id <= 0) return@mapNotNull null
                 val files = obj["filelist"]?.jsonArray
                 if (files != null && files.none { file ->
-                        isSupportedSubtitleFile(file.jsonObject["f"]?.jsonPrimitive?.contentOrNull.orEmpty()) ||
-                            isSupportedSubtitleFile(file.jsonObject["filename"]?.jsonPrimitive?.contentOrNull.orEmpty()) ||
-                            isSupportedSubtitleFile(file.jsonObject["name"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                        val fileObj = file.jsonObject
+                        val fileUrl = fileObj["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        listOf("f", "filename", "name").any { key ->
+                            isDownloadableSubtitle(
+                                fileObj[key]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                                fileUrl,
+                            )
+                        }
                     }) {
                     return@mapNotNull null
                 }
@@ -104,8 +121,8 @@ class AssrtApi @Inject constructor(
         }
 
         /**
-         * 详情响应解析（可单测）：每个 sub 的 filelist 逐项成文件（只留支持的
-         * 字幕扩展名）；无 filelist 时回落到 sub 自身的 url（支持才留）。
+         * 详情响应解析（可单测）：每个 sub 的 filelist 逐项成文件（只留可下载的
+         * 字幕或 zip）；无 filelist 时回落到 sub 自身的 url（可下载才留）。
          * 空结果抛 IOException（“没有可下载的字幕文件”）。
          */
         fun parseDetailResponse(json: Json, text: String): List<AssrtSubtitleFile> {
@@ -134,15 +151,29 @@ class AssrtApi @Inject constructor(
                             fallbackName,
                         )
                         val url = fileObj["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (url.isNotBlank() && isSupportedSubtitleFile(name)) {
-                            items.add(AssrtSubtitleFile(id, name, url, lang))
+                        if (url.isNotBlank() && isDownloadableSubtitle(name, url)) {
+                            items.add(
+                                AssrtSubtitleFile(
+                                    id,
+                                    name.ifBlank { urlPathName(url) },
+                                    url,
+                                    lang,
+                                ),
+                            )
                         }
                     }
                 }
                 if (files == null) {
                     val url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    if (url.isNotBlank() && isSupportedSubtitleFile(fallbackName)) {
-                        items.add(AssrtSubtitleFile(id, fallbackName, url, lang))
+                    if (url.isNotBlank() && isDownloadableSubtitle(fallbackName, url)) {
+                        items.add(
+                            AssrtSubtitleFile(
+                                id,
+                                fallbackName.ifBlank { urlPathName(url) },
+                                url,
+                                lang,
+                            ),
+                        )
                     }
                 }
             }
@@ -182,6 +213,44 @@ class AssrtApi @Inject constructor(
             }
             return ""
         }
+
+        /**
+         * 文件是否可下载（可单测）：直传字幕与 .zip 压缩包都算可下载。
+         * Assrt 的 filelist 既可能给字幕文件名、也可能给 zip 名；下载地址
+         * 本身带 .zip/.srt 等扩展名时同样认，避免 zip 字幕在解析层被滤掉、
+         * 后面的解压逻辑永远走不到。
+         */
+        internal fun isDownloadableSubtitle(name: String, url: String): Boolean {
+            val urlName = urlPathName(url)
+            return isSupportedSubtitleFile(name) || isSubtitleZip(name) ||
+                isSupportedSubtitleFile(urlName) || isSubtitleZip(urlName)
+        }
+
+        /** 落盘文件名（可单测）：优先接口文件名，其次下载地址文件名，最后回落 .srt。 */
+        internal fun downloadFileName(file: AssrtSubtitleFile): String {
+            val byName = safeBaseName(file.name)
+            if (isSupportedSubtitleFile(byName) || isSubtitleZip(byName)) return byName
+            val byUrl = urlPathName(file.url)
+            if (isSupportedSubtitleFile(byUrl) || isSubtitleZip(byUrl)) return byUrl
+            return "subtitle.srt"
+        }
+
+        /** 只留路径最后一段，避免接口文件名或 zip 条目名把文件写到缓存目录外。 */
+        internal fun safeBaseName(name: String): String =
+            name.substringAfterLast('/').substringAfterLast('\\').trim()
+
+        /** 下载地址路径的文件名（去掉查询串/片段）。 */
+        internal fun urlPathName(url: String): String =
+            safeBaseName(url.substringBefore('?').substringBefore('#'))
+
+        /** zip 魔数（可单测）：本地文件头、空包与分卷头都认。 */
+        internal fun hasZipMagic(bytes: ByteArray): Boolean {
+            if (bytes.size < 4) return false
+            if (bytes[0] != 0x50.toByte() || bytes[1] != 0x4B.toByte()) return false
+            return (bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) ||
+                (bytes[2] == 0x05.toByte() && bytes[3] == 0x06.toByte()) ||
+                (bytes[2] == 0x07.toByte() && bytes[3] == 0x08.toByte())
+        }
     }
 
     /** 在线搜字幕（关键词→结果列表）；token 为空时直接抛错，不发请求。 */
@@ -201,49 +270,92 @@ class AssrtApi @Inject constructor(
         return parseDetailResponse(json, text)
     }
 
+    /** 按 Assrt 超时分档复用的客户端（与 MoonTV/Agg 的分档缓存同款，避免每次请求现建）。 */
+    private val timeoutClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     /**
      * 下载字幕文件到 [destDir]：直传字幕文件直接落盘；.zip 解压后挑第一个支持的
      * 字幕文件落盘（其余丢弃）。返回落盘的字幕文件。下载失败/zip 里无字幕抛 IOException。
+     *
+     * 第 91 轮：响应统一走可取消执行 + use 关闭，JSON 与下载体都封顶；
+     * 下载先落临时文件，zip 按文件名/地址/魔数三路判定，失败或取消时
+     * 不把半截文件留给播放器。
      */
     suspend fun downloadToFile(file: AssrtSubtitleFile, destDir: File): File =
         withContext(ioDispatcher) {
-            if (!destDir.exists()) destDir.mkdirs()
+            if (!destDir.exists() && !destDir.mkdirs() && !destDir.exists()) {
+                throw IOException("无法创建字幕缓存目录")
+            }
             val request = Request.Builder().url(file.url).build()
-            val client = okHttpClient.newBuilder()
-                .connectTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .readTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .build()
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) {
-                throw IOException("字幕下载失败（HTTP ${response.code}）")
-            }
-            val body = response.body ?: throw IOException("字幕下载失败（空响应）")
-            val safeName = file.name.substringAfterLast('/').substringAfterLast('\\')
-                .takeIf { it.isNotBlank() } ?: "subtitle.srt"
-            val destFile = File(destDir, safeName)
-            body.byteStream().use { input ->
-                FileOutputStream(destFile).use { output -> input.copyTo(output) }
-            }
-            if (isSubtitleZip(destFile.name)) {
-                val extracted = unzipFirstSubtitle(destFile, destDir)
-                destFile.delete()
-                extracted ?: throw IOException("压缩包里没有可用的字幕文件")
-            } else {
-                destFile
+            val downloadName = downloadFileName(file)
+            val tempFile = File(destDir, ".assrt-download-${System.nanoTime()}.tmp")
+            try {
+                timeoutClient.newCall(request).executeCancellable().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IOException("字幕下载失败（HTTP ${response.code}）")
+                    }
+                    val body = response.body ?: throw IOException("字幕下载失败（空响应）")
+                    val declared = response.header("Content-Length")?.toLongOrNull()
+                    if (declared != null && declared > MAX_SUBTITLE_BYTES) {
+                        throw BodyTooLargeException("字幕文件过大（超过 20MB）")
+                    }
+                    body.byteStream().use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            copyStreamCapped(input, output, MAX_SUBTITLE_BYTES) {
+                                runCatching { body.close() }
+                            }
+                        }
+                    }
+                }
+                if (isSubtitleZip(downloadName) || isSubtitleZip(urlPathName(file.url)) ||
+                    hasZipMagic(tempFile)
+                ) {
+                    extractFirstSubtitle(tempFile, destDir, MAX_SUBTITLE_BYTES)
+                        ?: throw IOException("压缩包里没有可用的字幕文件")
+                } else {
+                    val destFile = File(destDir, downloadName)
+                    moveFileReplacing(tempFile, destFile)
+                    destFile
+                }
+            } finally {
+                runCatching { tempFile.delete() }
             }
         }
 
-    /** 解压 zip，返回第一个支持的字幕文件（按扩展名）；没有返回 null。 */
-    private fun unzipFirstSubtitle(zipFile: File, destDir: File): File? {
+    /**
+     * 解压 zip，返回第一个支持的字幕文件（按扩展名）；没有返回 null。
+     * 解压先落临时文件并封顶，成功才改名到最终文件名；超限/取消时
+     * 删掉半截文件并原样抛出。
+     */
+    internal suspend fun extractFirstSubtitle(
+        zipFile: File,
+        destDir: File,
+        maxBytes: Long = MAX_SUBTITLE_BYTES,
+    ): File? {
         ZipInputStream(zipFile.inputStream().buffered()).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
+                currentCoroutineContext().ensureActive()
                 if (!entry.isDirectory) {
-                    val name = entry.name.substringAfterLast('/').substringAfterLast('\\')
+                    val name = safeBaseName(entry.name)
                     if (isSupportedSubtitleFile(name)) {
-                        val outFile = File(destDir, name)
-                        FileOutputStream(outFile).use { output -> zip.copyTo(output) }
-                        return outFile
+                        val tempOut = File(destDir, ".assrt-extract-${System.nanoTime()}.tmp")
+                        try {
+                            FileOutputStream(tempOut).use { output ->
+                                copyStreamCapped(zip, output, maxBytes)
+                            }
+                            val outFile = File(destDir, name)
+                            moveFileReplacing(tempOut, outFile)
+                            return outFile
+                        } catch (e: Exception) {
+                            runCatching { tempOut.delete() }
+                            throw e
+                        }
                     }
                 }
                 entry = zip.nextEntry
@@ -254,14 +366,65 @@ class AssrtApi @Inject constructor(
 
     private suspend fun getText(url: String): String = withContext(ioDispatcher) {
         val request = Request.Builder().url(url).build()
-        val client = okHttpClient.newBuilder()
-            .connectTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .build()
-        val response = client.newCall(request).execute()
-        if (!response.isSuccessful) {
-            throw IOException("字幕服务请求失败（HTTP ${response.code}）")
+        timeoutClient.newCall(request).executeCancellable().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("字幕服务请求失败（HTTP ${response.code}）")
+            }
+            response.body ?: throw IOException("字幕服务返回空响应")
+            String(readBodyBytesLimited(response, MAX_RESPONSE_BYTES), Charsets.UTF_8)
         }
-        response.body?.string() ?: throw IOException("字幕服务返回空响应")
+    }
+
+    private fun hasZipMagic(file: File): Boolean {
+        if (!file.isFile || file.length() < 4) return false
+        val header = ByteArray(4)
+        val read = file.inputStream().use { input -> input.read(header) }
+        return read == header.size && hasZipMagic(header)
+    }
+
+    private fun moveFileReplacing(source: File, dest: File) {
+        if (dest.exists() && !dest.delete()) {
+            throw IOException("无法替换字幕文件：${dest.name}")
+        }
+        if (!source.renameTo(dest)) {
+            throw IOException("无法保存字幕文件：${dest.name}")
+        }
+    }
+
+    /**
+     * 可取消的封顶复制（可单测）：逐块检查取消，网络读取消时由
+     * [closeOnCancel] 关响应体中断阻塞读；累计超限抛 [BodyTooLargeException]。
+     */
+    internal suspend fun copyStreamCapped(
+        input: InputStream,
+        output: OutputStream,
+        limitBytes: Long,
+        closeOnCancel: () -> Unit = {},
+    ): Long = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { runCatching { closeOnCancel() } }
+        try {
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                if (!cont.isActive) throw CancellationException("字幕下载已取消")
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > limitBytes) {
+                    throw BodyTooLargeException("字幕文件过大（超过 ${limitBytes / 1024 / 1024}MB）")
+                }
+                output.write(buffer, 0, read)
+            }
+            if (cont.isActive) cont.resume(total)
+        } catch (e: Exception) {
+            if (cont.isCancelled) {
+                cont.resumeWithException(
+                    e as? CancellationException
+                        ?: CancellationException("字幕下载已取消").apply { initCause(e) },
+                )
+            } else {
+                cont.resumeWithException(e)
+            }
+        }
     }
 }

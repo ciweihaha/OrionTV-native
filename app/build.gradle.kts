@@ -12,13 +12,12 @@ plugins {
 import java.io.FileInputStream
 import java.util.Properties
 
-// Hilt 2.58 自带的 kotlin-metadata-jvm 2.2.20 最高只读 metadata 2.3.0，
-// Kotlin 2.4 编译器产出的 metadata 是 2.4.0，hiltJavaCompile 会炸
-//（"maximum supported version is 2.3.0"）。强制全配置用与 Kotlin 编译器
-// 同版的 kotlin-metadata-jvm；升 Kotlin 时同步改这里。
+// Hilt 自带的 kotlin-metadata-jvm 可能低于当前 Kotlin 编译器产出的 metadata
+// 版本，hiltJavaCompile 会因读不了新版 metadata 而失败。强制全配置用与
+// Kotlin 编译器同版的 kotlin-metadata-jvm；升 Kotlin 时同步改这里。
 configurations.all {
     resolutionStrategy {
-        force("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.21")
+        force("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
     }
 }
 
@@ -78,8 +77,8 @@ android {
         applicationId = "com.oriontv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 10736
-        versionName = "2.0.32"
+        versionCode = 10737
+        versionName = "2.0.33"
 
         // 内置 MoonTV 账号密码（第 75 轮）：构建时注入；空串 = 未配置，内置登录关闭。
         // 密码嵌进 APK 二进制（不在 git 里），这是内置账号固有的取舍，用户已确认要内置登录。
