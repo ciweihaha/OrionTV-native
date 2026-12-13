@@ -408,6 +408,12 @@ class LiveViewModel @Inject constructor(
         // 第 82 轮 v2.0.25：新开播即撤掉旧台的卡死看门狗（新会话首播缓冲由就绪超时管）。
         stallWatchdogJob?.cancel()
         val url = controller.currentUrl ?: return
+        // 第 92 轮：挂媒体项之前登记这条线路的请求头（M3U EXTVLCOPT /
+        // 管道后缀），manifest 首请求与后续分片都带得上。
+        playerManager.setStreamHeaders(
+            url,
+            controller.currentChannel?.headersAt(controller.lineIndex).orEmpty(),
+        )
         playingConfirmed = false
         // A12-P2-1：回页时同台仍在缓冲——直接 play() 续播，不 stop()+playUrl()：
         // stop() 内 clearMediaItems() 会丢掉已缓冲的分片，白白从头重缓；
@@ -464,6 +470,10 @@ class LiveViewModel @Inject constructor(
         val channels = _uiState.value.channels
         val nextUrl = nextChannelUrl(channels, controller.currentIndex, controller.currentUrl)
             ?: return
+        // 第 92 轮：预加载同样先登记下一台的请求头，预缓冲的 manifest
+        // 请求才不会被按 UA/Referer 拦截的 CDN 挡下。
+        val nextChannel = channels.getOrNull((controller.currentIndex + 1) % channels.size)
+        playerManager.setStreamHeaders(nextUrl, nextChannel?.headersFor(nextUrl).orEmpty())
         playerManager.preloadNext(nextUrl)
     }
 

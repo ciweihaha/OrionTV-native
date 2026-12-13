@@ -271,4 +271,90 @@ class M3uParserTest {
         val channels = M3uParser.parse(content)
         assertEquals(listOf("ChannelB"), channels.map { it.name })
     }
+
+    @Test
+    fun `extvlcopt headers attach to the channel line`() {
+        // 第 92 轮：#EXTVLCOPT 的 UA/Referer 不再被当普通 # 行丢掉。
+        val content = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="a",ChannelA
+            #EXTVLCOPT:http-user-agent=Mozilla/5.0 (TV)
+            #EXTVLCOPT:http-referrer=https://example.com/
+            #EXTVLCOPT:network-caching=1000
+            http://cdn.example.com/a.m3u8
+            #EXTINF:-1 tvg-id="b",ChannelB
+            http://cdn.example.com/b.m3u8
+        """.trimIndent()
+        val channels = M3uParser.parse(content)
+        assertEquals(2, channels.size)
+        assertEquals(
+            mapOf(
+                "User-Agent" to "Mozilla/5.0 (TV)",
+                "Referer" to "https://example.com/",
+            ),
+            channels[0].headersAt(0),
+        )
+        assertTrue(channels[1].headersAt(0).isEmpty())
+    }
+
+    @Test
+    fun `pipe suffix headers are split off the url`() {
+        // 第 92 轮：TVBox 系管道后缀——旧实现把整串当 URL 喂播放器必失败。
+        val content = """
+            #EXTM3U
+            #EXTINF:-1,ChannelA
+            http://cdn.example.com/a.m3u8|User-Agent=Mozilla%2F5.0&Referer=https%3A%2F%2Fexample.com%2F
+        """.trimIndent()
+        val channels = M3uParser.parse(content)
+        assertEquals(1, channels.size)
+        assertEquals("http://cdn.example.com/a.m3u8", channels[0].url)
+        assertEquals(
+            mapOf(
+                "User-Agent" to "Mozilla/5.0",
+                "Referer" to "https://example.com/",
+            ),
+            channels[0].headersAt(0),
+        )
+    }
+
+    @Test
+    fun `pipe without known headers keeps url untouched`() {
+        // 管道后没有认得的头名时不误伤地址里合法的 |。
+        val content = """
+            #EXTM3U
+            #EXTINF:-1,ChannelA
+            http://cdn.example.com/a|b.m3u8
+        """.trimIndent()
+        val channels = M3uParser.parse(content)
+        assertEquals("http://cdn.example.com/a|b.m3u8", channels[0].url)
+        assertTrue(channels[0].headersAt(0).isEmpty())
+    }
+
+    @Test
+    fun `merged lines keep parallel headers`() {
+        // 同名合并多线路时请求头与 urls 平行对齐，不串线。
+        val content = """
+            #EXTM3U
+            #EXTINF:-1,CCTV1
+            http://a.example.com/1.m3u8|User-Agent=UA-A
+            #EXTINF:-1,CCTV1
+            #EXTVLCOPT:http-referer=https://ref.example.com/
+            http://b.example.com/1.m3u8
+            #EXTINF:-1,CCTV1
+            http://c.example.com/1.m3u8
+        """.trimIndent()
+        val channels = M3uParser.parse(content)
+        assertEquals(1, channels.size)
+        assertEquals(3, channels[0].urls.size)
+        assertEquals(mapOf("User-Agent" to "UA-A"), channels[0].headersAt(0))
+        assertEquals(
+            mapOf("Referer" to "https://ref.example.com/"),
+            channels[0].headersAt(1),
+        )
+        assertTrue(channels[0].headersAt(2).isEmpty())
+        assertEquals(
+            mapOf("User-Agent" to "UA-A"),
+            channels[0].headersFor("http://a.example.com/1.m3u8"),
+        )
+    }
 }

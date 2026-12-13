@@ -1,5 +1,6 @@
 package com.oriontv.feature.play
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
@@ -8,8 +9,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.ExoPlayer
 import com.oriontv.core.util.AppLog
+import java.util.concurrent.ConcurrentHashMap
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -32,6 +39,92 @@ class PlaybackGeneration {
 }
 
 /**
+ * 第 92 轮：流请求头注册表（纯逻辑，可单测）——M3U 里 `#EXTVLCOPT` / 管道
+ * 后缀带的 User-Agent / Referer 按**源站 origin**（scheme://host[:port]）
+ * 登记：HLS 分片地址与播放列表地址不同、但同源站，按整条 URL 登记分片请求
+ * 就匹配不上、头只打在 manifest 上照样被 CDN 拦。同源站多台不同头时后登记
+ * 的覆盖先登记的（真实源同源站头一致，无影响）。条数封顶防无限涨。
+ */
+class StreamHeaderRegistry(private val maxEntries: Int = MAX_ENTRIES) {
+    private val byOrigin = ConcurrentHashMap<String, Map<String, String>>()
+    private val order = ArrayDeque<String>()
+
+    /** 登记 [url] 所在源站的请求头；头为空 = 清掉该源站的登记。 */
+    @Synchronized
+    fun register(url: String, headers: Map<String, String>) {
+        val origin = originKey(url) ?: return
+        if (headers.isEmpty()) {
+            byOrigin.remove(origin)
+            order.remove(origin)
+            return
+        }
+        if (byOrigin.put(origin, headers) == null) {
+            order.addLast(origin)
+            while (order.size > maxEntries) {
+                byOrigin.remove(order.removeFirst())
+            }
+        }
+    }
+
+    /** [requestUrl]（manifest / 分片 / 字幕等实际请求地址）应带的请求头。 */
+    fun headersFor(requestUrl: String): Map<String, String> {
+        val origin = originKey(requestUrl) ?: return emptyMap()
+        return byOrigin[origin].orEmpty()
+    }
+
+    companion object {
+        const val MAX_ENTRIES = 64
+
+        /**
+         * 取 URL 的 origin 键（scheme 与 host 小写、显式端口保留）；
+         * 不是 http(s) 或解析不出 host 时返回 null。纯函数，可单测。
+         */
+        fun originKey(url: String): String? {
+            val schemeEnd = url.indexOf("://")
+            if (schemeEnd <= 0) return null
+            val scheme = url.substring(0, schemeEnd).lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            val rest = url.substring(schemeEnd + 3)
+            val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }
+                .substringAfterLast('@')
+            if (authority.isEmpty()) return null
+            return "$scheme://${authority.lowercase()}"
+        }
+    }
+}
+
+/**
+ * 第 92 轮：给 HTTP 请求注入注册表里的请求头（见 [StreamHeaderRegistry]）。
+ * 每次 open 前按请求地址查头并 setRequestProperty；无登记的源站行为与
+ * 默认数据源完全一致（点播不受影响）。
+ */
+@SuppressLint("UnsafeOptInUsageError") // media3 数据源 API 标了 UnstableApi，注入头只能走这里
+private class HeaderInjectingHttpDataSourceFactory(
+    private val registry: StreamHeaderRegistry,
+) : HttpDataSource.Factory {
+    private val delegateFactory = DefaultHttpDataSource.Factory()
+
+    override fun createDataSource(): HttpDataSource {
+        val delegate = delegateFactory.createDataSource()
+        return object : HttpDataSource by delegate {
+            override fun open(dataSpec: DataSpec): Long {
+                for ((name, value) in registry.headersFor(dataSpec.uri.toString())) {
+                    delegate.setRequestProperty(name, value)
+                }
+                return delegate.open(dataSpec)
+            }
+        }
+    }
+
+    override fun setDefaultRequestProperties(
+        defaultRequestProperties: Map<String, String>,
+    ): HttpDataSource.Factory {
+        delegateFactory.setDefaultRequestProperties(defaultRequestProperties)
+        return this
+    }
+}
+
+/**
  * ExoPlayer 单例（plan §4.5）：点播与直播共用，换 MediaItem 即换台/换集；
  * Player.Listener 翻译成沿用 PlaybackStatus 形状
  *（isLoaded/isPlaying/isBuffering/positionMs/durationMs/didJustFinish/error），
@@ -47,8 +140,30 @@ class PlayerManager @Inject constructor(
     /** 应用上下文（供调用方取缓存目录等；第 76 轮 v2.0.15：在线字幕下载落盘用）。 */
     val appContext: Context get() = context
 
-    val player: ExoPlayer by lazy {
-        ExoPlayer.Builder(context).build()
+    /** 第 92 轮：直播流请求头注册表（M3U EXTVLCOPT / 管道后缀，见类注释）。 */
+    private val streamHeaders = StreamHeaderRegistry()
+
+    /**
+     * 登记某条流地址所在源站的请求头（直播开播/预加载前调；头为空清登记）。
+     * 必须在挂媒体项之前调，manifest 首请求才带得上头。
+     */
+    fun setStreamHeaders(url: String, headers: Map<String, String>) {
+        streamHeaders.register(url, headers)
+    }
+
+    val player: ExoPlayer by lazy { buildPlayer() }
+
+    @SuppressLint("UnsafeOptInUsageError") // DefaultMediaSourceFactory 是 media3 UnstableApi
+    private fun buildPlayer(): ExoPlayer {
+        // 第 92 轮：HTTP 数据源换成带请求头注入的（其余 file/content 等
+        // 仍走 DefaultDataSource 分发，行为不变）。
+        val dataSourceFactory = DefaultDataSource.Factory(
+            context,
+            HeaderInjectingHttpDataSourceFactory(streamHeaders),
+        )
+        return ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
     }
 
     /** 播放所有权代际：各页 onCleared 只停自己那一代（见 PlaybackGeneration）。 */

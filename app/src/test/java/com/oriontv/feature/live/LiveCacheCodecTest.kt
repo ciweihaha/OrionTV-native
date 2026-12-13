@@ -96,6 +96,30 @@ class LiveCacheCodecTest {
     }
 
     @Test
+    fun `old cache without urlHeaders decodes and new headers round-trip`() {
+        // 第 92 轮：旧版缓存 JSON 没有 urlHeaders 字段，解码取默认空列表；
+        // 带头的频道落盘再读回，头不丢。
+        val old = """{"ts":1,"channels":[
+            {"id":"http://a/1.m3u8","name":"CCTV-1","urls":["http://a/1.m3u8"]}
+        ]}"""
+        val decodedOld = LiveCacheCodec.decodeM3u(old, json)
+        assertEquals("CCTV-1", decodedOld?.channels?.first()?.name)
+        assertTrue(decodedOld!!.channels.first().headersAt(0).isEmpty())
+
+        val withHeaders = listOf(
+            M3uParser.Channel(
+                id = "http://a/1.m3u8",
+                name = "CCTV-1",
+                urls = listOf("http://a/1.m3u8"),
+                urlHeaders = listOf(mapOf("User-Agent" to "UA")),
+            ),
+        )
+        val encoded = LiveCacheCodec.encodeM3u(M3uCache(ts = 2L, channels = withHeaders), json)
+        val decoded = LiveCacheCodec.decodeM3u(encoded!!, json)
+        assertEquals(withHeaders, decoded?.channels)
+    }
+
+    @Test
     fun `prune removes stale m3u cache files but keeps current and others`() {
         // D-P2-14：换 m3u 地址后旧缓存文件不再永久残留。
         val dir = java.nio.file.Files.createTempDirectory("oriontv-prune-test").toFile()

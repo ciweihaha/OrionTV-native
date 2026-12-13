@@ -13,7 +13,12 @@ import kotlinx.serialization.Serializable
  * - 同一 URL 只留第一次出现；`id` 即 URL 本身；
  * - 同名频道合并多线路（`urls[]`，`url` 恒等于 `urls[0]`，台名为 `Unknown` 的不参与合并），
  *   合并时同步更新 byName（否则第 3 条同名线路 `indexOf` 返回 -1 崩溃），
- *   首条 tvgId/logo/group 为空时用后条补齐。
+ *   首条 tvgId/logo/group 为空时用后条补齐；
+ * - 第 92 轮：每条线路的请求头（`urlHeaders`，与 `urls` 平行）——认两种写法：
+ *   `#EXTVLCOPT:http-user-agent=…` / `http-referrer=…` 行（在 EXTINF 与地址之间），
+ *   与地址管道后缀 `url|User-Agent=…&Referer=…`（TVBox 系源常用）。旧实现两种
+ *   都不认：EXTVLCOPT 被当普通 `#` 行跳过、管道后缀原样喂给播放器当 URL，
+ *   这类台必播不出（CDN 按 UA/Referer 拦截或地址本身非法）。
  * `getPlayableUrl` 是恒等函数，流地址直接播放；没有任何 302 特殊处理。
  */
 object M3uParser {
@@ -45,8 +50,23 @@ object M3uParser {
         val tvgId: String? = null,
         /** 多线路；url 恒等于 urls[0]（urls 为空时为空串，不崩溃）。 */
         val urls: List<String>,
+        /**
+         * 与 [urls] 平行的每条线路请求头（第 92 轮）：下标对齐，无头的线路是
+         * 空 map；旧缓存 JSON 没有这个字段时解码取默认空列表（兼容）。
+         */
+        val urlHeaders: List<Map<String, String>> = emptyList(),
     ) {
         val url: String get() = urls.firstOrNull().orEmpty()
+
+        /** 第 [index] 条线路的请求头（越界/旧缓存无此字段时为空 map）。 */
+        fun headersAt(index: Int): Map<String, String> =
+            urlHeaders.getOrNull(index).orEmpty()
+
+        /** 指定线路 URL 的请求头（预加载下一台时按 URL 查；查不到为空 map）。 */
+        fun headersFor(url: String): Map<String, String> {
+            val index = urls.indexOf(url)
+            return if (index >= 0) headersAt(index) else emptyMap()
+        }
     }
 
     fun parse(content: String): List<Channel> {
@@ -62,6 +82,9 @@ object M3uParser {
                 // # 行（#EXTVLCOPT、#EXTGRP 等）跳过继续找，遇下一个 #EXTINF 才停。
                 var j = i + 1
                 var url: String? = null
+                // 第 92 轮：EXTINF 与地址之间的 #EXTVLCOPT 请求头行先收下，
+                // 不再当普通 # 行丢掉。
+                val vlcOptHeaders = mutableMapOf<String, String>()
                 while (j < lines.size) {
                     val next = lines[j].trim()
                     if (next.isEmpty()) {
@@ -70,6 +93,7 @@ object M3uParser {
                     }
                     if (isExtinfLine(next)) break
                     if (next.startsWith("#")) {
+                        parseVlcOptHeader(next)?.let { (k, v) -> vlcOptHeaders[k] = v }
                         j++
                         continue
                     }
@@ -83,14 +107,18 @@ object M3uParser {
                     j++
                 }
                 if (url != null) {
+                    // 第 92 轮：管道后缀拆头（管道头优先于 EXTVLCOPT 同名头，
+                    // 它是写在地址上的、更贴近这条线路本身）。
+                    val (cleanUrl, pipeHeaders) = splitPipeHeaders(url)
                     parsed.add(
                         Channel(
-                            id = url,
+                            id = cleanUrl,
                             name = name,
                             logo = attrs["tvg-logo"],
                             group = attrs["group-title"],
                             tvgId = attrs["tvg-id"],
-                            urls = listOf(url),
+                            urls = listOf(cleanUrl),
+                            urlHeaders = listOf(vlcOptHeaders + pipeHeaders),
                         ),
                     )
                     // 只有找到流地址才跳过 URL 行；没找到时下一行可能是
@@ -127,6 +155,10 @@ object M3uParser {
                 // 首条 tvgId/logo/group 为空时用后条补齐（只补空项，不覆盖首条）。
                 val mergedChannel = existing.copy(
                     urls = existing.urls + channel.url,
+                    // 第 92 轮：请求头与 urls 平行追加；旧缓存解出的频道
+                    // urlHeaders 可能比 urls 短，先补齐空 map 再追加保对齐。
+                    urlHeaders = existing.urlHeaders.padTo(existing.urls.size) +
+                        channel.headersAt(0),
                     logo = existing.logo?.takeIf { it.isNotBlank() } ?: channel.logo,
                     group = existing.group?.takeIf { it.isNotBlank() } ?: channel.group,
                     tvgId = existing.tvgId?.takeIf { it.isNotBlank() } ?: channel.tvgId,
@@ -174,4 +206,70 @@ object M3uParser {
         }
         return result
     }
+
+    /** 每条线路最多收的请求头个数（脏源防爆；真实源 1–3 个）。 */
+    internal const val MAX_HEADERS_PER_URL = 8
+
+    /** 单个请求头值的长度上限（UA 再长也远不到 1KB）。 */
+    internal const val MAX_HEADER_VALUE_LENGTH = 1024
+
+    /**
+     * 第 92 轮：解析 `#EXTVLCOPT:` 行里的请求头，只认
+     * `http-user-agent=` / `http-referrer=` / `http-referer=` 三种键
+     * （大小写不敏感），归一成 `User-Agent` / `Referer`；其他 EXTVLCOPT
+     * 选项（缓存、字幕等）返回 null 照旧跳过。值为空也返回 null。
+     */
+    internal fun parseVlcOptHeader(line: String): Pair<String, String>? {
+        val prefix = "#EXTVLCOPT:"
+        if (!line.startsWith(prefix, ignoreCase = true)) return null
+        val body = line.substring(prefix.length).trim()
+        val eq = body.indexOf('=')
+        if (eq <= 0) return null
+        val key = body.substring(0, eq).trim().lowercase()
+        val value = body.substring(eq + 1).trim()
+        if (value.isEmpty() || value.length > MAX_HEADER_VALUE_LENGTH) return null
+        val headerName = when (key) {
+            "http-user-agent" -> "User-Agent"
+            "http-referrer", "http-referer" -> "Referer"
+            else -> return null
+        }
+        return headerName to value
+    }
+
+    /**
+     * 第 92 轮：拆地址管道后缀 `url|User-Agent=…&Referer=…`（TVBox 系源
+     * 常用写法，值常 URL 编码）。只认 User-Agent / Referer / Referrer 三个
+     * 头名（大小写不敏感）；管道后解析不出任何认得的头时原样返回整串
+     * （不误伤地址里合法的 `|`）。认得时返回干净地址 + 头 map。
+     */
+    internal fun splitPipeHeaders(rawUrl: String): Pair<String, Map<String, String>> {
+        val pipe = rawUrl.indexOf('|')
+        if (pipe <= 0) return rawUrl to emptyMap()
+        val headers = mutableMapOf<String, String>()
+        for (part in rawUrl.substring(pipe + 1).split('&')) {
+            if (headers.size >= MAX_HEADERS_PER_URL) break
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val headerName = when (part.substring(0, eq).trim().lowercase()) {
+                "user-agent" -> "User-Agent"
+                "referer", "referrer" -> "Referer"
+                else -> continue
+            }
+            val value = decodeHeaderValue(part.substring(eq + 1).trim())
+            if (value.isEmpty() || value.length > MAX_HEADER_VALUE_LENGTH) continue
+            headers[headerName] = value
+        }
+        if (headers.isEmpty()) return rawUrl to emptyMap()
+        return rawUrl.substring(0, pipe) to headers
+    }
+
+    /** 管道头值常 URL 编码（`%20` 等）；解码失败原样用，不丢头。 */
+    private fun decodeHeaderValue(value: String): String =
+        runCatching {
+            java.net.URLDecoder.decode(value, Charsets.UTF_8.name())
+        }.getOrDefault(value)
+
+    /** 把平行头列表补齐到 [size] 长（缺位补空 map），保与 urls 下标对齐。 */
+    private fun List<Map<String, String>>.padTo(size: Int): List<Map<String, String>> =
+        if (this.size >= size) this else this + List(size - this.size) { emptyMap() }
 }
