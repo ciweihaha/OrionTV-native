@@ -23,6 +23,19 @@ object UpdateService {
 
     fun sha256Url(version: String): String = "https://dl.ciweihaha.win/orionTV.$version.apk.sha256?v=$version"
 
+    /**
+     * 第 93 轮：GitHub Release 资产回落地址——dl 子域名随 ciweihaha.win
+     * 过期已不可达（2026-12-14 实测），主下载/校验地址失败时改走
+     * Release 同名资产（orionTV.<版本>.apk 与 .apk.sha256，工作流出包
+     * 时一并发布，v2.0.34 资产已核对）。国内直连 GitHub 可能慢，只作
+     * 回落、不作主路；新域名定下来后主路仍走自有域名。
+     */
+    fun githubDownloadUrl(version: String): String =
+        "https://github.com/ciweihaha/OrionTV-native/releases/download/v$version/orionTV.$version.apk"
+
+    fun githubSha256Url(version: String): String =
+        "https://github.com/ciweihaha/OrionTV-native/releases/download/v$version/orionTV.$version.apk.sha256"
+
     /** 是否到了静默检查时间（上次检查距今 >= 12 小时；从未检查过返回 true）。 */
     fun shouldCheckNow(lastCheckTimeMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean =
         lastCheckTimeMs <= 0L || nowMs - lastCheckTimeMs >= SILENT_CHECK_INTERVAL_MS

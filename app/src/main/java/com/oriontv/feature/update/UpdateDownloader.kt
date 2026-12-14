@@ -385,13 +385,30 @@ class UpdateDownloader @Inject constructor(
         destFile: File,
         onProgress: ((written: Long, total: Long) -> Unit)? = null,
     ): File {
-        val expected = fetchExpectedSha256(UpdateService.sha256Url(version))
+        // 第 93 轮：dl 子域名随域名过期不可达时回落 GitHub Release 资产。
+        // 主校验地址拿到哈希才走主下载；主校验失败直接走 GitHub 一对
+        // （校验+下载），不再对已死的 dl 地址白等一轮下载重试。主下载
+        // 失败（哈希已拿到）同样回落 GitHub 下载，期望哈希不变（同一包）。
+        // 超限（TooLarge）与取消不回落：换地址也一样大 / 是用户自己停的。
+        val primaryExpected = fetchExpectedSha256(UpdateService.sha256Url(version))
+        val expected = primaryExpected
+            ?: fetchExpectedSha256(UpdateService.githubSha256Url(version))
             ?: throw UpdateDownloadException(
                 UpdateError.VerifyFailed,
                 "校验失败：拿不到官方 SHA256，拒绝安装",
             )
-        val url = UpdateService.downloadUrl(version)
-        downloadApk(url, destFile, onProgress)
+        if (primaryExpected != null) {
+            try {
+                downloadApk(UpdateService.downloadUrl(version), destFile, onProgress)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: UpdateDownloadException) {
+                if (e.error == UpdateError.TooLarge) throw e
+                downloadApk(UpdateService.githubDownloadUrl(version), destFile, onProgress)
+            }
+        } else {
+            downloadApk(UpdateService.githubDownloadUrl(version), destFile, onProgress)
+        }
         // B15-P2-1：SHA-256 校验（整包文件读）与旧包清理曾在调用方线程跑——
         // startDownload 是 viewModelScope.launch（主线程）；只把这两步包进
         // withContext(ioDispatcher)。下载体本身不动（D8-P2-2：withContext

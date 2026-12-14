@@ -156,6 +156,42 @@ class AggApiTest {
     }
 
     @Test
+    fun `version falls back to github latest release when agg legs fail`() {
+        // 第 93 轮：agg 主备都在过期域名上时走 GitHub 第三腿（tag_name）。
+        val seenHosts = mutableListOf<String>()
+        val (client, _) = countingClient { request, _ ->
+            seenHosts += request.url.host
+            if (request.url.host == "api.github.com") {
+                responseFor(request, 200, """{"tag_name":"v2.0.35","name":"v2.0.35"}""")
+            } else {
+                responseFor(request, 404, "")
+            }
+        }
+        val version = runBlocking { api(client).version() }
+        assertEquals("2.0.35", version)
+        assertEquals("api.github.com", seenHosts.last())
+    }
+
+    @Test
+    fun `version github leg failure rethrows agg fallback error`() {
+        // 第 93 轮：第三腿也失败时抛 agg 备用端的原错，不换报错语义。
+        val (client, _) = countingClient { request, _ ->
+            val url = request.url.toString()
+            when {
+                url.contains("oriontv-version.json") ->
+                    responseFor(request, 200, """{"version": "bogus"}""")
+                request.url.host == "api.github.com" ->
+                    responseFor(request, 200, """{"tag_name":"not-a-version"}""")
+                else -> responseFor(request, 500, "")
+            }
+        }
+        val thrown = assertThrows(AggInvalidResponseException::class.java) {
+            runBlocking { api(client).version() }
+        }
+        assertTrue(thrown.message!!.contains("bogus"))
+    }
+
+    @Test
     fun `version strips v prefix before validating`() {
         // B4-P2-13：服务端带 v 返回版本号时不再直接抛错，去前缀后返回纯版本号。
         val (client, _) = countingClient { request, _ ->

@@ -168,6 +168,42 @@ class MoonTvApi @Inject constructor(
         pageSize: Int = 16,
         pageStart: Int = 0,
     ): DoubanResponse = withContext(ioDispatcher) {
+        try {
+            fetchDouban(baseUrl, type, tag, pageSize, pageStart)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 第 93 轮：主服务器豆瓣失败时回落亚洲站备用地址（仅豆瓣
+            // 元数据：标题/海报/评分，公开无登录；2026-12-14 实测
+            // /api/douban 回 code 200 + list）。背景：内置主域名
+            // ciweihaha.win 已过期，首页分类行回落豆瓣时豆瓣也走死
+            // 域名，整屏只剩占位行。只回落豆瓣这一条只读元数据腿——
+            // 搜索/收藏/记录/登录绝不切亚洲站（源站内容与账号语义都
+            // 不同）。主地址为空（未配置）或本就是备用地址时不回落，
+            // 原样抛错，保持“未配置”语义；备用也失败抛主路原错。
+            if (baseUrl.isBlank() ||
+                baseUrl.trimEnd('/').equals(DOUBAN_FALLBACK_BASE_URL, ignoreCase = true)
+            ) {
+                throw e
+            }
+            try {
+                fetchDouban(DOUBAN_FALLBACK_BASE_URL, type, tag, pageSize, pageStart)
+            } catch (fallbackError: CancellationException) {
+                throw fallbackError
+            } catch (_: Exception) {
+                throw e
+            }
+        }
+    }
+
+    /** 单路豆瓣拉取：拼 URL、执行、解码、校验 code（见 getDoubanData）。 */
+    private suspend fun fetchDouban(
+        baseUrl: String,
+        type: String,
+        tag: String,
+        pageSize: Int,
+        pageStart: Int,
+    ): DoubanResponse {
         val url = "${baseUrl.trimEnd('/')}/api/douban?type=${URLEncoder.encode(type, "UTF-8")}" +
             "&tag=${URLEncoder.encode(tag, "UTF-8")}&pageSize=$pageSize&pageStart=$pageStart"
         val body = execute(Request.Builder().url(url).get().build())
@@ -177,7 +213,7 @@ class MoonTvApi @Inject constructor(
         // 豆瓣侧失败时服务端走兜底链，仍回 HTTP 200 + code 200 + 空 list，
         // 或 HTTP 4xx/5xx；非 200 即抛错走占位行，不当“没内容”静默丢行。
         if (parsed.code != 200) throw IOException("豆瓣返回异常：code=${parsed.code}")
-        parsed
+        return parsed
     }
 
     // ---- 搜索 ----
@@ -554,6 +590,13 @@ class MoonTvApi @Inject constructor(
     }
 
     companion object {
+        /**
+         * 第 93 轮：豆瓣元数据备用地址（亚洲站 pages.dev 备用域名，
+         * 2026-12-14 实测可达）。仅 getDoubanData 主路失败时用，
+         * 不改默认服务器地址、不参与登录/搜索/收藏。
+         */
+        const val DOUBAN_FALLBACK_BASE_URL = "https://moontv-asia.pages.dev"
+
         /**
          * 第 70 轮：空白 Regex 只编一次——normalizeTitle / normalizeTitleForKey
          * 原来每次调用都 `Regex("\\s+")` 现编；精确标题匹配（findAggTitleMatch、

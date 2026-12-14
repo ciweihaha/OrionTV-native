@@ -262,7 +262,11 @@ class UpdateViewModel @Inject constructor(
                         deleteDownloadedApkFileQuietly(downloadedPath)
                     }
                     else -> {
+                        // 第 93 轮：主下载地址 HEAD 拿不到体积时回落 GitHub
+                        // Release 资产（dl 域名过期后主路恒失败，卡片体积
+                        // 不再恒为空；下载本身的回落在 UpdateDownloader）。
                         val size = downloader.headApkSizeBytes(UpdateService.downloadUrl(latest))
+                            ?: downloader.headApkSizeBytes(UpdateService.githubDownloadUrl(latest))
                         // B4-P2-11：HEAD 体积超 200MB 直接报错、不弹下载卡（UpdateCard
                         // 的 apkTooLarge 禁用按钮是第二层；这里是第一层拦截）。
                         if (size != null && size > UpdateDownloader.MAX_APK_BYTES) {

@@ -54,6 +54,8 @@ class AggApi @Inject constructor(
     val versionCircuitBreaker: CircuitBreaker = CircuitBreaker(),
     /** 第 6 轮 D6-P2-1：主版本端点单独预算（毫秒）；单测可注入小值。 */
     private val primaryVersionTimeoutMs: Long = PRIMARY_VERSION_TIMEOUT_MS,
+    /** 第 93 轮：agg 备用端点单独预算（毫秒），给 GitHub 第三腿留时间；单测可注入小值。 */
+    private val secondaryVersionTimeoutMs: Long = SECONDARY_VERSION_TIMEOUT_MS,
     /** 第 6 轮 D6-P2-1：版本检查总预算（毫秒），主备合计封顶。 */
     private val totalVersionTimeoutMs: Long = TOTAL_VERSION_TIMEOUT_MS,
 ) {
@@ -82,8 +84,24 @@ class AggApi @Inject constructor(
          */
         const val PRIMARY_VERSION_TIMEOUT_MS = 25_000L
 
-        /** 版本检查总预算 60 秒（主备合计封顶，不变）。 */
+        /**
+         * 第 93 轮：agg 备用端点预算 20 秒——主 25 + 备 20 后总预算还剩
+         * 约 15 秒给 GitHub 第三腿；不封顶时备用端点重试 4 次 × 20 秒
+         * 会把总预算吃光，第三腿永远跑不到（域名过期后正是这个局面）。
+         */
+        const val SECONDARY_VERSION_TIMEOUT_MS = 20_000L
+
+        /** 版本检查总预算 60 秒（三腿合计封顶，不变）。 */
         const val TOTAL_VERSION_TIMEOUT_MS = 60_000L
+
+        /**
+         * 第 93 轮：版本检查第三腿——GitHub 最新 Release 的 tag_name。
+         * agg 两腿都在 ciweihaha.win 上，域名 2026-12-14 过期后双双
+         * 不可达，更新检查恒失败、新版永远发现不了；Release 是发版
+         * 的同一事实源，tag 与版本号一一对应。
+         */
+        const val GITHUB_LATEST_RELEASE_URL =
+            "https://api.github.com/repos/ciweihaha/OrionTV-native/releases/latest"
     }
 
     /** B4-P2-1：按读超时分档缓存的 OkHttpClient（见 executeWithRetry）。 */
@@ -225,8 +243,61 @@ class AggApi @Inject constructor(
                 null
             }
             if (primary != null) return@withTimeout primary
-            fetchVersion(fallbackUrl)
+            // 第 93 轮：备用端点封顶 20 秒，失败再走 GitHub 第三腿；
+            // 第三腿也失败时抛备用端的原错（报错语义与旧版一致）。
+            val secondaryError = try {
+                return@withTimeout withTimeout(secondaryVersionTimeoutMs) {
+                    fetchVersion(fallbackUrl)
+                }
+            } catch (e: TimeoutCancellationException) {
+                coroutineContext.ensureActive()
+                e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e
+            }
+            try {
+                fetchGithubLatestVersion()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw secondaryError
+            }
         }
+    }
+
+    /**
+     * 第 93 轮：GitHub 最新 Release 版本号（tag_name 去 v 前缀后校验，
+     * 与 agg 两腿同款校验）。只取 tag_name 一个字段，其余忽略；
+     * 响应体同样走 2MB 上限与版本熔断器。
+     */
+    private suspend fun fetchGithubLatestVersion(): String {
+        val request = Request.Builder().url(GITHUB_LATEST_RELEASE_URL)
+            .header("Accept", "application/vnd.github+json")
+            .get().build()
+        val response = executeWithRetry(
+            request,
+            timeoutSeconds = ApiClient.VERSION_CHECK_TIMEOUT_SECONDS,
+            circuitBreaker = versionCircuitBreaker,
+        )
+        val body = response.use {
+            try {
+                val b = readBodyLimited(it, versionCircuitBreaker)
+                versionCircuitBreaker.recordSuccess()
+                b
+            } catch (e: Exception) {
+                versionCircuitBreaker.releaseProbe()
+                throw e
+            }
+        }
+        val tag = (runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject)
+            ?.get("tag_name") as? JsonPrimitive
+        val version = VersionUtils.stripVersionPrefix(tag?.contentOrNull.orEmpty())
+        if (!VersionUtils.isValidVersion(version)) {
+            throw AggInvalidResponseException("GitHub 最新版 tag 格式非法：${tag?.contentOrNull}")
+        }
+        return version
     }
 
     /** 单次版本拉取：执行 + 体上限 + 解码 + 正则校验，任一步失败即抛。版本号先去 "v" 前缀再校验（D-P2-4，根治点在 AggApi）。 */

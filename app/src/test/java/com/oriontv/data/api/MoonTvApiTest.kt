@@ -277,6 +277,37 @@ class MoonTvApiTest {
         }
     }
 
+    @Test
+    fun `getDoubanData falls back to asia base when primary fails`() {
+        // 第 93 轮：主服务器豆瓣失败回落亚洲站备用地址（仅元数据腿）。
+        val seenHosts = mutableListOf<String>()
+        val (client, _, _) = countingClient { request ->
+            seenHosts += request.url.host
+            if (request.url.host == "moontv-asia.pages.dev") {
+                responseFor(request, 200, """{"code":200,"list":[{"id":"1","title":"片"}]}""")
+            } else {
+                responseFor(request, 404, "")
+            }
+        }
+        val result = runBlocking {
+            api(client).getDoubanData("https://movie.example.com", "tv", "热门")
+        }
+        assertEquals(1, result.list.orEmpty().size)
+        assertEquals(listOf("movie.example.com", "moontv-asia.pages.dev"), seenHosts)
+    }
+
+    @Test
+    fun `getDoubanData blank base does not fall back`() {
+        // 第 93 轮：未配置（空地址）保持原语义，不偷偷切备用地址。
+        val (client, calls, _) = countingClient { request ->
+            responseFor(request, 200, """{"code":200,"list":[]}""")
+        }
+        assertThrows(Exception::class.java) {
+            runBlocking { api(client).getDoubanData("", "tv", "热门") }
+        }
+        assertEquals(0, calls.get())
+    }
+
     // 第 3 轮收尾 B-P2-8：服务端写操作解码失败默认 false，不再当成功。
     @Test
     fun `addFavorite decode failure defaults to false`() {

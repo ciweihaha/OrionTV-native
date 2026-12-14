@@ -19,6 +19,19 @@ class UpdateServiceTest {
     }
 
     @Test
+    fun `github fallback urls point at release assets`() {
+        // 第 93 轮：dl 域名过期后的回落地址与 Release 资产名一一对应。
+        assertEquals(
+            "https://github.com/ciweihaha/OrionTV-native/releases/download/v2.0.35/orionTV.2.0.35.apk",
+            UpdateService.githubDownloadUrl("2.0.35"),
+        )
+        assertEquals(
+            "https://github.com/ciweihaha/OrionTV-native/releases/download/v2.0.35/orionTV.2.0.35.apk.sha256",
+            UpdateService.githubSha256Url("2.0.35"),
+        )
+    }
+
+    @Test
     fun `sha256 file parses both formats`() {
         assertEquals(
             "abc123",

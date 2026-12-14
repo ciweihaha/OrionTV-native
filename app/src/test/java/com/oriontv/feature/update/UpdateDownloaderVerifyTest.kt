@@ -82,6 +82,52 @@ class UpdateDownloaderVerifyTest {
         }
     }
 
+    @Test
+    fun `download falls back to github release when primary sha fails`() {
+        // 第 93 轮：dl 主路校验地址 404（域名过期）时改走 GitHub
+        // Release 的 .sha256 + APK 一对，主路 APK 不再白等重试。
+        val dir = Files.createTempDirectory("oriontv-verify-github-test").toFile()
+        try {
+            val expected = UpdateService.sha256Hex(apkBytes)
+            val seenHosts = mutableListOf<String>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                seenHosts += request.url.host
+                when {
+                    request.url.host == "dl.ciweihaha.win" ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(404).message("test")
+                            .body("".toResponseBody(null)).build()
+                    request.url.toString().contains(".sha256") ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body("$expected  orionTV.2.0.0.apk".toResponseBody("text/plain".toMediaTypeOrNull()))
+                            .build()
+                    request.method == "HEAD" ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .header("Content-Length", apkBytes.size.toString())
+                            .body("".toResponseBody(null)).build()
+                    else ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body(apkBytes.toResponseBody("application/vnd.android.package-archive".toMediaTypeOrNull()))
+                            .build()
+                }
+            }.build()
+            val downloader = UpdateDownloader(client, Dispatchers.Unconfined)
+            val dest = File(dir, "OrionTV_v2.0.0.apk")
+            val result = runBlocking { downloader.downloadAndVerify("2.0.0", dest) }
+            assertEquals(dest, result)
+            assertTrue(dest.readBytes().contentEquals(apkBytes))
+            // 主路只碰了校验地址一次，下载全走 github.com。
+            assertEquals(1, seenHosts.count { it == "dl.ciweihaha.win" })
+            assertTrue(seenHosts.count { it == "github.com" } >= 2)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** 只计数、不改调度：把分派次数记下来，实际执行仍走被包的 dispatcher。 */
     private class CountingDispatcher(
         private val delegate: CoroutineDispatcher,
