@@ -191,6 +191,50 @@ class EpgRepository @Inject constructor(
         const val EPG_URL = "https://ysp.ciweihaha.win/epg.xml"
 
         /**
+         * 第 94 轮：EPG 备用源——主源域名 ciweihaha.win 2026-12-14 过期后
+         * 节目单恒拉不到（用户已放弃该域名、等选免费替代域名，本轮不改主源
+         * 地址）。备用源是 LOOP 里给 mytv 定的节目单备用地址
+         * （live.fanmingming.com/e.xml），2026-12-15 实测 200、130 台、
+         * 覆盖到次日，台名与本 app 归一化匹配对得上（CCTV1/湖南卫视等）。
+         * 只在主源拉不到/空表/全过期时才用它；新域名迁移后主源恢复即自动
+         * 回主源，备用源退回待命。
+         */
+        const val EPG_FALLBACK_URL = "https://live.fanmingming.com/e.xml"
+
+        /**
+         * 第 94 轮：备用源体积上限——它是多日合集（实测 6.1MB），主源的
+         * 3MB 上限会直接拒掉；放宽到 10MB，解析时按
+         * [EPG_FALLBACK_PRUNE_WINDOW_MS] 剪掉过期节目，落盘缓存仍受
+         * 3MB 上限约束（剪枝后实测约 8.5 千条，远低于上限）。
+         */
+        const val MAX_FALLBACK_EPG_BYTES = 10 * 1024 * 1024L
+
+        /** 第 94 轮：备用源剪枝窗口——保留 endAt 在 24 小时以内的节目（今天全天节目单还在）。 */
+        const val EPG_FALLBACK_PRUNE_WINDOW_MS = 24 * 60 * 60 * 1000L
+
+        /**
+         * 第 94 轮：一次拉取结果是否“能用”（纯函数，可单测）——成功、非空、
+         * 且还有未播完的节目。主源能用就不碰备用源；主源不能用（拉取失败/
+         * 合法空表/全过期）才试备用源。
+         */
+        fun isUsableEpg(result: LiveFetchResult<EpgParser.EpgData>, nowMs: Long): Boolean =
+            result is LiveFetchResult.Success &&
+                result.value.programmesByChannel.isNotEmpty() &&
+                EpgParser.hasFutureProgramme(result.value, nowMs)
+
+        /**
+         * 第 94 轮：主/备结果二选一（纯函数，可单测）——备用源能用才用备用
+         * 源；备用源也不能用时原样返回主源结果，保留既有 decideLoad 的
+         * 失败信号语义（主源全过期仍报 loadFailed，不被备用源失败掩盖）。
+         */
+        fun chooseEpgResult(
+            primary: LiveFetchResult<EpgParser.EpgData>,
+            fallback: LiveFetchResult<EpgParser.EpgData>,
+            nowMs: Long,
+        ): LiveFetchResult<EpgParser.EpgData> =
+            if (isUsableEpg(fallback, nowMs)) fallback else primary
+
+        /**
          * 第 76 轮：EPG 缓存硬 TTL（6 小时）——[EpgParser.isCacheFresh]
          * 的默认 TTL 在此具名，[loadEpg] 的时效上限取它与 [maxCacheAgeMs]
          * 的较小者。
@@ -310,7 +354,7 @@ class EpgRepository @Inject constructor(
                 }
                 AppLog.i("EpgRepository", "EPG 重新拉取：$reason")
             }
-            val fresh = fetchEpg()
+            val fresh = fetchEpg(nowMs)
             val decision = decideLoad(cached?.data, fresh, nowMs)
             _loadFailed.value = decision.loadFailed
             // 空 EPG 不覆盖好缓存：服务端偶尔吐空表时，旧缓存比“无节目单”强（P1-5；M3U 早有同款守卫）。
@@ -328,29 +372,58 @@ class EpgRepository @Inject constructor(
      * 时 logcat 里没有任何 EPG 失败记录，无法区分 HTTP 失败、体超限、解析
      * 抛错（v2.0.9 的节目单故障就是这么漏过去的）。现在分别记：HTTP 状态码、
      * 响应体问题、异常类型与消息；成功记 body 大小与解析出的台数/节目数。
+     * 第 94 轮：主源不能用（失败/空表/全过期，见 [isUsableEpg]）时回落
+     * 备用源 [EPG_FALLBACK_URL]（10MB 上限 + 剪掉 24 小时前播完的节目）；
+     * 备用源也不能用则原样返回主源结果，失败信号语义不变。
      */
-    suspend fun fetchEpg(): LiveFetchResult<EpgParser.EpgData> = withContext(ioDispatcher) {
-        try {
-            val request = Request.Builder().url(EPG_URL).get().build()
+    suspend fun fetchEpg(
+        nowMs: Long = System.currentTimeMillis(),
+    ): LiveFetchResult<EpgParser.EpgData> = withContext(ioDispatcher) {
+        val primary = fetchEpgFrom(
+            url = EPG_URL,
+            maxBytes = ApiClient.MAX_CACHE_BYTES,
+            pruneEndedBeforeMs = Long.MIN_VALUE,
+            label = "主源",
+        )
+        if (isUsableEpg(primary, nowMs)) return@withContext primary
+        AppLog.w("EpgRepository", "EPG 主源不能用，回落备用源")
+        val fallback = fetchEpgFrom(
+            url = EPG_FALLBACK_URL,
+            maxBytes = MAX_FALLBACK_EPG_BYTES,
+            pruneEndedBeforeMs = nowMs - EPG_FALLBACK_PRUNE_WINDOW_MS,
+            label = "备用源",
+        )
+        chooseEpgResult(primary, fallback, nowMs)
+    }
+
+    /** 单源拉取（[fetchEpg] 的主/备共用；日志带来源标签便于区分）。 */
+    private suspend fun fetchEpgFrom(
+        url: String,
+        maxBytes: Long,
+        pruneEndedBeforeMs: Long,
+        label: String,
+    ): LiveFetchResult<EpgParser.EpgData> {
+        return try {
+            val request = Request.Builder().url(url).get().build()
             playlistClient.newCall(request).executeCancellable().use { response ->
                 if (!response.isSuccessful) {
-                    AppLog.w("EpgRepository", "EPG 拉取失败：HTTP ${response.code}")
-                    return@withContext LiveFetchResult.Failed
+                    AppLog.w("EpgRepository", "EPG 拉取失败（$label）：HTTP ${response.code}")
+                    return LiveFetchResult.Failed
                 }
-                // A4-P2-2：流式限量读，超 3MB 即停，不先整读 body 再判上限。
-                val body = readBodyCapped(response, ApiClient.MAX_CACHE_BYTES)
+                // A4-P2-2：流式限量读，超上限即停，不先整读 body 再判上限。
+                val body = readBodyCapped(response, maxBytes)
                     ?: run {
                         AppLog.w(
                             "EpgRepository",
-                            "EPG 拉取失败：响应体为空或超 ${ApiClient.MAX_CACHE_BYTES} 字节上限",
+                            "EPG 拉取失败（$label）：响应体为空或超 $maxBytes 字节上限",
                         )
-                        return@withContext LiveFetchResult.Failed
+                        return LiveFetchResult.Failed
                     }
-                val data = EpgParser.parse(body)
+                val data = EpgParser.parse(body, pruneEndedBeforeMs = pruneEndedBeforeMs)
                 val totalProgrammes = data.programmesByChannel.values.sumOf { it.size }
                 AppLog.i(
                     "EpgRepository",
-                    "EPG 拉取成功：${body.length} 字节，${data.programmesByChannel.size} 台，" +
+                    "EPG 拉取成功（$label）：${body.length} 字节，${data.programmesByChannel.size} 台，" +
                         "$totalProgrammes 条节目",
                 )
                 LiveFetchResult.Success(data)
@@ -358,7 +431,7 @@ class EpgRepository @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            AppLog.w("EpgRepository", "EPG 拉取失败：${e::class.java.simpleName}：${e.message}")
+            AppLog.w("EpgRepository", "EPG 拉取失败（$label）：${e::class.java.simpleName}：${e.message}")
             LiveFetchResult.Failed
         }
     }

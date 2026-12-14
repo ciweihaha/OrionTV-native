@@ -145,10 +145,17 @@ object EpgParser {
     /**
      * 解析 EPG XML。factory 参数仅供单测注入（模拟 Android 解析器行为）；
      * 生产调用用默认的 DocumentBuilderFactory.newInstance()。
+     * 第 94 轮：[pruneEndedBeforeMs] 剪枝——备用节目单（fanmingming e.xml）
+     * 是多日合集（实测 2026-12-15：6.1MB、34,445 条、覆盖 8 天），不剪枝
+     * 时前几天的过期节目先把 MAX_PROGRAMMES 上限占满，后面的台整台被截断；
+     * 剪掉 endAt <= 该时刻的节目且不计入上限，留下的才是今天起的节目。
+     * 默认不剪（主源是单日文件，且过期检测靠“非空但全过期”判失败信号，
+     * 剪了会把过期文件伪装成合法空源）。
      */
     fun parse(
         xml: String,
         factory: DocumentBuilderFactory = DocumentBuilderFactory.newInstance(),
+        pruneEndedBeforeMs: Long = Long.MIN_VALUE,
     ): EpgData {
         checkEntityDeclarations(xml)
         factory.isNamespaceAware = false
@@ -228,6 +235,8 @@ object EpgParser {
             val start = TimeUtils.parseXmltvTime(el.getAttribute("start")) ?: continue
             val stop = TimeUtils.parseXmltvTime(el.getAttribute("stop")) ?: continue
             if (stop <= start) continue // endAt <= startAt 的节目丢弃
+            // 第 94 轮：剪枝（见 parse 注释）——过期节目不保留、也不占上限名额。
+            if (stop <= pruneEndedBeforeMs) continue
             val titleNodes = el.getElementsByTagName("title")
             val title = if (titleNodes.length > 0) titleNodes.item(0).textContent.trim() else ""
             programmes.getOrPut(channel) { mutableListOf() }

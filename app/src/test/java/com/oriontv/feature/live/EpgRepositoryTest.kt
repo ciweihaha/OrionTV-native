@@ -206,4 +206,42 @@ class EpgRepositoryTest {
             EpgRepository.shouldRefreshEpg(old, nowMs, EpgRepository.EPG_RESUME_MIN_AGE_MS),
         )
     }
+
+    @Test
+    fun `isUsableEpg requires success non-empty and future programme`() {
+        // 第 94 轮：主源能用才不碰备用源——失败/空表/全过期都算不能用。
+        assertTrue(EpgRepository.isUsableEpg(LiveFetchResult.Success(nonEmpty), nowMs))
+        assertFalse(EpgRepository.isUsableEpg(LiveFetchResult.Failed, nowMs))
+        assertFalse(
+            EpgRepository.isUsableEpg(
+                LiveFetchResult.Success(EpgParser.EpgData(emptyMap(), emptyMap())),
+                nowMs,
+            ),
+        )
+        assertFalse(EpgRepository.isUsableEpg(LiveFetchResult.Success(expired), nowMs))
+    }
+
+    @Test
+    fun `chooseEpgResult uses fallback only when fallback is usable`() {
+        // 第 94 轮：备用源能用才用备用源；备用源也不能用时原样返回主源
+        // 结果，保留 decideLoad 的失败信号（主源全过期仍报 loadFailed）。
+        val primaryExpired = LiveFetchResult.Success(expired)
+        val fallbackGood = LiveFetchResult.Success(nonEmpty)
+        assertEquals(
+            fallbackGood,
+            EpgRepository.chooseEpgResult(primaryExpired, fallbackGood, nowMs),
+        )
+        assertEquals(
+            primaryExpired,
+            EpgRepository.chooseEpgResult(primaryExpired, LiveFetchResult.Failed, nowMs),
+        )
+        assertEquals(
+            LiveFetchResult.Failed,
+            EpgRepository.chooseEpgResult(
+                LiveFetchResult.Failed,
+                LiveFetchResult.Success(expired),
+                nowMs,
+            ),
+        )
+    }
 }

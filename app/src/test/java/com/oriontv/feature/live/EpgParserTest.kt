@@ -474,4 +474,42 @@ class EpgParserTest {
         assertNull(EpgParser.findNextProgramme(list, 7_200_000L))
         assertNull(EpgParser.findNextProgramme(emptyList(), 0L))
     }
+
+    @Test
+    fun `parse prunes programmes ended before cutoff only when asked`() {
+        // 第 94 轮：备用源多日合集剪枝——sample 节目在 2026-11-14 12:00–14:00，
+        // 剪枝界取 13:00：12:00–13:00 与广东 12:30–13:30 中前者 endAt<=界被剪，
+        // 后者 endAt>界保留；不传剪枝界时全保留（主源过期检测语义不变）。
+        val cutoffMs = nowMs + 30 * 60_000L // 13:00 +0800
+        val pruned = EpgParser.parse(sample, pruneEndedBeforeMs = cutoffMs)
+        assertEquals(listOf("天气预报"), pruned.programmesByChannel["cctv1"]?.map { it.title })
+        assertEquals(1, pruned.programmesByChannel["gdws"]?.size)
+        val unpruned = EpgParser.parse(sample)
+        assertEquals(2, unpruned.programmesByChannel["cctv1"]?.size)
+    }
+
+    @Test
+    fun `pruned programmes do not consume the MAX_PROGRAMMES cap`() {
+        // 第 94 轮：多日合集里过期节目排在前面时不能把上限占满——
+        // MAX_PROGRAMMES 条过期节目 + 1 条未来节目，剪枝后未来那条必须留下。
+        val programmes = buildString {
+            repeat(EpgParser.MAX_PROGRAMMES) { i ->
+                appendLine(
+                    """<programme channel="cctv1" start="20261101000000 +0800" stop="20261101010000 +0800"><title>过期$i</title></programme>""",
+                )
+            }
+            appendLine(
+                """<programme channel="cctv1" start="20261114120000 +0800" stop="20261114130000 +0800"><title>未来节目</title></programme>""",
+            )
+        }
+        val xml = buildString {
+            appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+            appendLine("<tv>")
+            appendLine("""<channel id="cctv1"><display-name>CCTV1</display-name></channel>""")
+            appendLine(programmes)
+            appendLine("</tv>")
+        }
+        val data = EpgParser.parse(xml, pruneEndedBeforeMs = nowMs - 24 * 3600_000L)
+        assertEquals(listOf("未来节目"), data.programmesByChannel["cctv1"]?.map { it.title })
+    }
 }
