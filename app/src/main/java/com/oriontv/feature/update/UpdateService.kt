@@ -4,7 +4,7 @@ import java.security.MessageDigest
 
 /**
  * 更新服务骨架（plan §5.1）：下载地址客户端拼
- * `https://dl.ciweihaha.win/orionTV.{version}.apk`；
+ * `https://dl.ciweihaha.dpdns.org/orionTV.{version}.apk`；
  * 下载后强制校验 `<url>.sha256`（支持 `hash  filename` 或纯 hash 两种格式），
  * 不匹配拒绝安装。下载/校验/安装流程见 [UpdateDownloader] 与 [UpdateViewModel]。
  */
@@ -19,13 +19,13 @@ object UpdateService {
      * 下载地址：带 `?v=$version` 破缓存——R2/下载端点有 4 小时缓存，
      * 不带版本参数会拿到旧版 APK（1.7.2 教训）。
      */
-    fun downloadUrl(version: String): String = "https://dl.ciweihaha.win/orionTV.$version.apk?v=$version"
+    fun downloadUrl(version: String): String = "https://dl.ciweihaha.dpdns.org/orionTV.$version.apk?v=$version"
 
-    fun sha256Url(version: String): String = "https://dl.ciweihaha.win/orionTV.$version.apk.sha256?v=$version"
+    fun sha256Url(version: String): String = "https://dl.ciweihaha.dpdns.org/orionTV.$version.apk.sha256?v=$version"
 
     /**
-     * 第 93 轮：GitHub Release 资产回落地址——dl 子域名随 ciweihaha.win
-     * 过期已不可达（2026-12-14 实测），主下载/校验地址失败时改走
+     * 第 93 轮：GitHub Release 资产回落地址——dl 子域名曾随旧域名 ciweihaha.win
+     * 过期不可达（2026-12-14 实测；第 95 轮主路已迁 ciweihaha.dpdns.org），主下载/校验地址失败时改走
      * Release 同名资产（orionTV.<版本>.apk 与 .apk.sha256，工作流出包
      * 时一并发布，v2.0.34 资产已核对）。国内直连 GitHub 可能慢，只作
      * 回落、不作主路；新域名定下来后主路仍走自有域名。

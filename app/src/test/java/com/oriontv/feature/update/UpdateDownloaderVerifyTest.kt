@@ -94,7 +94,7 @@ class UpdateDownloaderVerifyTest {
                 val request = chain.request()
                 seenHosts += request.url.host
                 when {
-                    request.url.host == "dl.ciweihaha.win" ->
+                    request.url.host == "dl.ciweihaha.dpdns.org" ->
                         Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                             .code(404).message("test")
                             .body("".toResponseBody(null)).build()
@@ -121,7 +121,7 @@ class UpdateDownloaderVerifyTest {
             assertEquals(dest, result)
             assertTrue(dest.readBytes().contentEquals(apkBytes))
             // 主路只碰了校验地址一次，下载全走 github.com。
-            assertEquals(1, seenHosts.count { it == "dl.ciweihaha.win" })
+            assertEquals(1, seenHosts.count { it == "dl.ciweihaha.dpdns.org" })
             assertTrue(seenHosts.count { it == "github.com" } >= 2)
         } finally {
             dir.deleteRecursively()

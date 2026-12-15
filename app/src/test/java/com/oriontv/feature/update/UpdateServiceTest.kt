@@ -9,11 +9,11 @@ class UpdateServiceTest {
     @Test
     fun `download url is built from version`() {
         assertEquals(
-            "https://dl.ciweihaha.win/orionTV.2.0.0.apk?v=2.0.0",
+            "https://dl.ciweihaha.dpdns.org/orionTV.2.0.0.apk?v=2.0.0",
             UpdateService.downloadUrl("2.0.0"),
         )
         assertEquals(
-            "https://dl.ciweihaha.win/orionTV.2.0.0.apk.sha256?v=2.0.0",
+            "https://dl.ciweihaha.dpdns.org/orionTV.2.0.0.apk.sha256?v=2.0.0",
             UpdateService.sha256Url("2.0.0"),
         )
     }

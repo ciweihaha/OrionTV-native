@@ -37,16 +37,25 @@ class SettingsDataStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     companion object {
-        /** 内置默认直播源：https://live.ciweihaha.win/live.m3u（与 mytv / OrionTV-android 同源）。 */
-        const val DEFAULT_M3U_URL = "https://live.ciweihaha.win/live.m3u"
+        /** 内置默认直播源：https://live.ciweihaha.dpdns.org/live.m3u（与 mytv / OrionTV-android 同源）。 */
+        const val DEFAULT_M3U_URL = "https://live.ciweihaha.dpdns.org/live.m3u"
         /**
-         * 第 75 轮：内置默认服务器地址（MoonTV，https://movie.ciweihaha.win）——
+         * 第 75 轮：内置默认服务器地址（MoonTV，https://movie.ciweihaha.dpdns.org）——
          * 与 DEFAULT_M3U_URL 同款：键从未写过时返回默认值，新装即带登录服务器；
          * 用户改过地址后用用户的值；用户主动清空成空串时返回空串（键已存在，
          * ?: 不触发）。已装过、地址已是空串的机器，由 AuthRepository 的内置
          * 账号种入补上（见 ensureBuiltinAccount），这里只管新装。
          */
-        const val DEFAULT_API_BASE_URL = "https://movie.ciweihaha.win"
+        const val DEFAULT_API_BASE_URL = "https://movie.ciweihaha.dpdns.org"
+
+        /**
+         * 第 95 轮域名迁移：已存设置里若是旧域名 ciweihaha.win 的地址
+         * （2026-12-14 已过期），读出时改写到新域名 ciweihaha.dpdns.org，
+         * 子域名与路径不变；用户自己的其他地址原样返回。
+         */
+        fun migrateLegacyDomain(url: String): String =
+            url.replace(".ciweihaha.win", ".ciweihaha.dpdns.org")
+                .replace("//ciweihaha.win", "//ciweihaha.dpdns.org")
     }
     private object Keys {
         val API_BASE_URL = stringPreferencesKey("apiBaseUrl")
@@ -83,13 +92,13 @@ class SettingsDataStore @Inject constructor(
         val ASSRT_TOKEN = stringPreferencesKey("assrtToken")
     }
 
-    val apiBaseUrl: Flow<String> = context.settingsDataStore.data.map { it[Keys.API_BASE_URL] ?: DEFAULT_API_BASE_URL }
+    val apiBaseUrl: Flow<String> = context.settingsDataStore.data.map { migrateLegacyDomain(it[Keys.API_BASE_URL] ?: DEFAULT_API_BASE_URL) }
     /**
      * 直播源地址：键从未写过时返回内置默认源（DEFAULT_M3U_URL），新装即能看直播；
      * 用户在设置里改过地址后用用户的值；用户主动清空成空串时返回空串——键已存在，
      * ?: 不触发，直播回到“未配”空态，不会自动恢复默认值。
      */
-    val m3uUrl: Flow<String> = context.settingsDataStore.data.map { it[Keys.M3U_URL] ?: DEFAULT_M3U_URL }
+    val m3uUrl: Flow<String> = context.settingsDataStore.data.map { migrateLegacyDomain(it[Keys.M3U_URL] ?: DEFAULT_M3U_URL) }
     val remoteInputEnabled: Flow<Boolean> = context.settingsDataStore.data.map { it[Keys.REMOTE_INPUT_ENABLED] ?: false }
     val autoSkipIntro: Flow<Boolean> = context.settingsDataStore.data.map { it[Keys.AUTO_SKIP_INTRO] ?: true }
     val introSkipSeconds: Flow<Int> = context.settingsDataStore.data.map { it[Keys.INTRO_SKIP_SECONDS] ?: 90 }
@@ -114,7 +123,7 @@ class SettingsDataStore @Inject constructor(
      */
     suspend fun currentStorageTypeAndApiBaseUrl(): Pair<String, String> {
         val prefs = context.settingsDataStore.data.first()
-        return prefs[Keys.STORAGE_TYPE].orEmpty() to prefs[Keys.API_BASE_URL].orEmpty()
+        return prefs[Keys.STORAGE_TYPE].orEmpty() to migrateLegacyDomain(prefs[Keys.API_BASE_URL].orEmpty())
     }
 
     /**

@@ -146,7 +146,7 @@ class EpgParserTest {
 
     @Test
     fun `parses real epg header with DOCTYPE`() {
-        // 真实节目单头部（2026-11-14 实测 https://ysp.ciweihaha.win/epg.xml）：
+        // 真实节目单头部（2026-11-14 实测旧域名 https://ysp.ciweihaha.win/epg.xml）：
         // 以 <!DOCTYPE tv SYSTEM "xmltv.dtd"> 开头，之前会被 disallow-doctype-decl 拒掉整份 EPG。
         val xml = """
             <?xml version="1.0" encoding="UTF-8"?>

@@ -10,7 +10,7 @@ import org.w3c.dom.Element
 import org.xml.sax.InputSource
 
 /**
- * EPG 解析（plan §5.3）：XMLTV，地址硬编码 https://ysp.ciweihaha.win/epg.xml，
+ * EPG 解析（plan §5.3）：XMLTV，地址硬编码 https://ysp.ciweihaha.dpdns.org/epg.xml，
  * 与 live.m3u 的 tvg-id 是同一套 id。
  * - `<channel id>` + `display-name`、`<programme channel start stop>` + `<title>`，
  *   支持 CDATA 与 XML 实体；
@@ -71,7 +71,7 @@ object EpgParser {
      * 失败只记 warning、继续解析。剩余防护仍在：内部实体声明预扫描
      * （checkEntityDeclarations，上限 5 条）是防 billion laughs 的主
      * 防线，外部 DTD/Schema 与外部实体加载也都尽量关闭；EPG 源是固定
-     * 的同源地址（ysp.ciweihaha.win），不是用户输入的 XML。
+     * 的同源地址（ysp.ciweihaha.dpdns.org），不是用户输入的 XML。
      */
     internal fun trySetSecureProcessing(factory: DocumentBuilderFactory): Boolean =
         runCatching {

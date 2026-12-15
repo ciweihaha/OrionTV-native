@@ -65,7 +65,7 @@ class AggApiTest {
             responseFor(request, 200, """{"code":1,"list":[]}""")
         }
         runBlocking { api(client).videoList(1, 1) }
-        assertEquals(listOf("live.ciweihaha.win"), seenHosts)
+        assertEquals(listOf("live.ciweihaha.dpdns.org"), seenHosts)
     }
 
     @Test
@@ -77,7 +77,7 @@ class AggApiTest {
             responseFor(request, 200, """{"code":1,"list":[]}""")
         }
         runBlocking { api(client).videoDetail("s~1", AggApi.AGG_BASE_URL) }
-        assertEquals(listOf("ysp.ciweihaha.win"), seenHosts)
+        assertEquals(listOf("ysp.ciweihaha.dpdns.org"), seenHosts)
     }
 
     @Test
@@ -90,7 +90,7 @@ class AggApiTest {
         }
         val version = runBlocking { api(client).version() }
         assertEquals("2.0.18", version)
-        assertEquals(listOf("ysp.ciweihaha.win"), seenHosts)
+        assertEquals(listOf("ysp.ciweihaha.dpdns.org"), seenHosts)
     }
 
     @Test
@@ -354,7 +354,7 @@ class AggApiTest {
     fun `only timeout trips the breaker`() {
         // 体超时（OkHttp 读/连接超时）才记熔断；DNS 失败、其他 IO 错只重试（第 6 轮 fa348ad）
         assertTrue(AggApi.isBodyTimeout(SocketTimeoutException("timeout")))
-        assertFalse(AggApi.isBodyTimeout(UnknownHostException("ysp.ciweihaha.win")))
+        assertFalse(AggApi.isBodyTimeout(UnknownHostException("ysp.ciweihaha.dpdns.org")))
         assertFalse(AggApi.isBodyTimeout(IOException("connection reset")))
     }
 

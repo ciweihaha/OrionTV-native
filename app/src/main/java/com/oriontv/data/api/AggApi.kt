@@ -28,9 +28,9 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * 点播聚合接口（CMS `videolist` / `detail`，硬编码直连，无登录）：
- * 主聚合是 vod.json 那个“聚合万能源（44站合一）”——`https://live.ciweihaha.win/vod-api/`，
+ * 主聚合是 vod.json 那个“聚合万能源（44站合一）”——`https://live.ciweihaha.dpdns.org/vod-api/`，
  * v2.0.18 起首页/搜索/详情默认走它（用户 2026-11-19 10:28 定：重写版点播内置 vod.json；
- * 旧 agg 38 站内容杂、常列出无资源的外国片）。agg（`https://ysp.ciweihaha.win/agg`）
+ * 旧 agg 38 站内容杂、常列出无资源的外国片）。agg（`https://ysp.ciweihaha.dpdns.org/agg`）
  * 只作详情第二回落腿与版本检查（版本端点只在 agg Worker 上有）。
  * 超时/重试照抄 plan §5.1：单次 15 秒；超时/网络错/5xx/429 最多 3 次，退避 1s/2s/3s 递增；
  * 其余 4xx、结构异常、JSON 损坏、体超时熔断开启时不重试。
@@ -66,10 +66,10 @@ class AggApi @Inject constructor(
          * `名称$地址`），现有解析不用改；列表同样不带播放地址（两家皆然），
          * 首页无法按“有无资源”预过滤，靠详情页可播优先 + 无资源不展示兜底。
          */
-        const val VOD_BASE_URL = "https://live.ciweihaha.win/vod-api/"
+        const val VOD_BASE_URL = "https://live.ciweihaha.dpdns.org/vod-api/"
 
         /** 旧 agg 聚合（38 站）：详情第二回落腿 + 版本检查专用。 */
-        const val AGG_BASE_URL = "https://ysp.ciweihaha.win/agg"
+        const val AGG_BASE_URL = "https://ysp.ciweihaha.dpdns.org/agg"
 
         /** 历史别名：版本检查仍走 agg，见 [AggApi.version]。 */
         const val BASE_URL = AGG_BASE_URL
@@ -96,7 +96,7 @@ class AggApi @Inject constructor(
 
         /**
          * 第 93 轮：版本检查第三腿——GitHub 最新 Release 的 tag_name。
-         * agg 两腿都在 ciweihaha.win 上，域名 2026-12-14 过期后双双
+         * agg 两腿原都在 ciweihaha.win 上，该域名 2026-12-14 过期后双双（第 95 轮已迁 ciweihaha.dpdns.org）
          * 不可达，更新检查恒失败、新版永远发现不了；Release 是发版
          * 的同一事实源，tag 与版本号一一对应。
          */

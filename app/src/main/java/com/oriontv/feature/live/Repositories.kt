@@ -19,7 +19,7 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * M3U 仓库（plan §5.3）：
- * 直播源地址是设置里的 m3uUrl，未配过时默认 https://live.ciweihaha.win/live.m3u
+ * 直播源地址是设置里的 m3uUrl，未配过时默认 https://live.ciweihaha.dpdns.org/live.m3u
  * （见 SettingsDataStore.DEFAULT_M3U_URL）；用户可在设置里改，清空后即无直播源。
  * 拉取 15 秒超时、体积上限 5MB，失败返回空列表（不抛错）。
  * 缓存：TTL 7 天、M3U JSON 上限 5MB（与拉取上限对齐，3–5MB 的源也能离线）；缓存秒显 + 后台刷新：
@@ -159,7 +159,7 @@ data class EpgLoadDecision(
 
 /**
  * EPG 仓库（plan §5.3）：
- * 地址硬编码 https://ysp.ciweihaha.win/epg.xml；拉取 15 秒超时；
+ * 地址硬编码 https://ysp.ciweihaha.dpdns.org/epg.xml；拉取 15 秒超时；
  * 失败返回 null，不覆盖旧缓存。缓存 TTL 6 小时 + “仍有正在播的节目”判据
  *（天光 v2.2.20 教训：只看日期会在凌晨拉到昨天数据后整天无节目）。
  */
@@ -188,10 +188,10 @@ class EpgRepository @Inject constructor(
     val loadFailed: StateFlow<Boolean> = _loadFailed.asStateFlow()
 
     companion object {
-        const val EPG_URL = "https://ysp.ciweihaha.win/epg.xml"
+        const val EPG_URL = "https://ysp.ciweihaha.dpdns.org/epg.xml"
 
         /**
-         * 第 94 轮：EPG 备用源——主源域名 ciweihaha.win 2026-12-14 过期后
+         * 第 94 轮：EPG 备用源——主源旧域名 ciweihaha.win 2026-12-14 过期后（第 95 轮主源已迁 ciweihaha.dpdns.org，备用源保留）
          * 节目单恒拉不到（用户已放弃该域名、等选免费替代域名，本轮不改主源
          * 地址）。备用源是 LOOP 里给 mytv 定的节目单备用地址
          * （live.fanmingming.com/e.xml），2026-12-15 实测 200、130 台、

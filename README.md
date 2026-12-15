@@ -58,7 +58,7 @@ tv-material 才有 1.0.1）、NanoHTTPD 2.3.2 → **2.3.1**（最新正式版）
 3. `.github/workflows/release.yml` 自动跑 `assembleRelease`（用 Secrets 里的
    keystore 签名）、校验 APK 大小、创建正式 Release 并上传 APK + `.sha256` 文件。
 4. 产物名固定 `orionTV.{version}.apk`，下载地址与 1.7.2 版本接口一致：
-   `https://dl.ciweihaha.win/orionTV.{version}.apk`。
+   `https://dl.ciweihaha.dpdns.org/orionTV.{version}.apk`。
 
 签名只在 `ORION_KEYSTORE_BASE64` 存在时启用，本地无 Secrets 也能编 debug。
 密钥与密码只放在 GitHub Actions Secrets 里，绝不进仓库。

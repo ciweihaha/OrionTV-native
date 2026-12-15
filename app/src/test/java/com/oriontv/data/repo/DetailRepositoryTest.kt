@@ -90,9 +90,9 @@ class DetailRepositoryTest {
         OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             when {
-                request.url.host == "live.ciweihaha.win" ->
+                request.url.host == "live.ciweihaha.dpdns.org" ->
                     responseFor(request, 200, """{"code":1,"list":[]}""")
-                request.url.host == "ysp.ciweihaha.win" && request.url.queryParameter("ac") == "detail" ->
+                request.url.host == "ysp.ciweihaha.dpdns.org" && request.url.queryParameter("ac") == "detail" ->
                     responseFor(request, 200, detailBody)
                 else -> responseFor(request, 200, """{"code":1,"list":[]}""")
             }
@@ -110,11 +110,11 @@ class DetailRepositoryTest {
             val ids = request.url.queryParameter("ids")
             val wd = request.url.queryParameter("wd")
             when {
-                request.url.host == "live.ciweihaha.win" && ac == "detail" && ids == "45_53656" ->
+                request.url.host == "live.ciweihaha.dpdns.org" && ac == "detail" && ids == "45_53656" ->
                     responseFor(request, 200, """{"code":1,"list":[{"vod_id":"45_53656","vod_name":"哪吒","vod_play_from":"lzm3u8","vod_play_url":""}]}""")
-                request.url.host == "live.ciweihaha.win" && ac == "videolist" && wd == "哪吒" ->
+                request.url.host == "live.ciweihaha.dpdns.org" && ac == "videolist" && wd == "哪吒" ->
                     responseFor(request, 200, """{"code":1,"list":[{"vod_id":"45_53656","vod_name":"哪吒"},{"vod_id":"46_777","vod_name":"哪吒"}]}""")
-                request.url.host == "live.ciweihaha.win" && ac == "detail" && ids == "46_777" ->
+                request.url.host == "live.ciweihaha.dpdns.org" && ac == "detail" && ids == "46_777" ->
                     responseFor(request, 200, """{"code":1,"list":[{"vod_id":"46_777","vod_name":"哪吒","vod_play_from":"厂长","vod_play_url":"第1集${'$'}https://b/1.m3u8"}]}""")
                 else -> responseFor(request, 200, """{"code":1,"list":[]}""")
             }
@@ -131,9 +131,9 @@ class DetailRepositoryTest {
             val ids = request.url.queryParameter("ids")
             val wd = request.url.queryParameter("wd")
             when {
-                request.url.host == "live.ciweihaha.win" && ac == "detail" && ids == "45_53656" ->
+                request.url.host == "live.ciweihaha.dpdns.org" && ac == "detail" && ids == "45_53656" ->
                     responseFor(request, 200, """{"code":1,"list":[{"vod_id":"45_53656","vod_name":"哪吒","vod_play_from":"lzm3u8","vod_play_url":""}]}""")
-                request.url.host == "live.ciweihaha.win" && ac == "videolist" && wd == "哪吒" ->
+                request.url.host == "live.ciweihaha.dpdns.org" && ac == "videolist" && wd == "哪吒" ->
                     responseFor(request, 200, """{"code":1,"list":[{"vod_id":"45_53656","vod_name":"哪吒"}]}""")
                 else -> responseFor(request, 200, """{"code":1,"list":[]}""")
             }
@@ -228,7 +228,7 @@ class DetailRepositoryTest {
     @Test
     fun `agg fallback tries vod-api first then agg second leg`() {
         // v2.0.18：vod-api 腿空时走 agg 第 2 腿（vod-api 里没有的片 agg 可能有，如《土豆屋：开始》）。
-        val detailBody = """{"code":1,"list":[{"vod_id":"kanju~x","vod_name":"土豆屋:开始","vod_play_from":"看剧AI","vod_play_url":"正片${'$'}https://ysp.ciweihaha.win/agg?ac=play&token=t"}]}"""
+        val detailBody = """{"code":1,"list":[{"vod_id":"kanju~x","vod_name":"土豆屋:开始","vod_play_from":"看剧AI","vod_play_url":"正片${'$'}https://ysp.ciweihaha.dpdns.org/agg?ac=play&token=t"}]}"""
         val repo = repositoryWith(moonTvClient(), twoLegAggClient(detailBody))
         val updates = mutableListOf<Pair<List<SearchResult>, Boolean>>()
         runBlocking {

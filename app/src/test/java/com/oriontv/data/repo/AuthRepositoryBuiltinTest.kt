@@ -221,6 +221,6 @@ class AuthRepositoryBuiltinTest {
         assertFalse(BuiltinAccount("admin", "pw", "").isConfigured)
         assertFalse(BuiltinAccount.unconfigured().isConfigured)
         assertEquals("admin", BuiltinAccount.USERNAME)
-        assertEquals("https://movie.ciweihaha.win", BuiltinAccount.BASE_URL)
+        assertEquals("https://movie.ciweihaha.dpdns.org", BuiltinAccount.BASE_URL)
     }
 }
