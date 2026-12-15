@@ -110,8 +110,11 @@ class SettingsDataStore @Inject constructor(
     val authCookies: Flow<String> = context.settingsDataStore.data.map { it[Keys.AUTH_COOKIES].orEmpty() }
     val storageType: Flow<String> = context.settingsDataStore.data.map { it[Keys.STORAGE_TYPE].orEmpty() }
     val serverConfigFetched: Flow<Boolean> = context.settingsDataStore.data.map { it[Keys.SERVER_CONFIG_FETCHED] ?: false }
-    val liveLastChannel: Flow<String> = context.settingsDataStore.data.map { it[Keys.LIVE_LAST_CHANNEL].orEmpty() }
-    val liveFavChannels: Flow<String> = context.settingsDataStore.data.map { it[Keys.LIVE_FAV_CHANNELS].orEmpty() }
+    // 第 95 轮：上次频道/收藏频道 JSON 里存的是频道播放地址，迁移前存的
+    // 是旧域名 live.ciweihaha.win（55 台里 54 台走自家域名），读出时同样
+    // 改写新域名，否则收藏与续播点开全是死链。
+    val liveLastChannel: Flow<String> = context.settingsDataStore.data.map { migrateLegacyDomain(it[Keys.LIVE_LAST_CHANNEL].orEmpty()) }
+    val liveFavChannels: Flow<String> = context.settingsDataStore.data.map { migrateLegacyDomain(it[Keys.LIVE_FAV_CHANNELS].orEmpty()) }
     val rnMigrationDone: Flow<Boolean> = context.settingsDataStore.data.map { it[Keys.RN_MIGRATION_DONE] ?: false }
     /** 第 76 轮 v2.0.15：Assrt 令牌（空串 = 未填，在线搜字幕时提示去申请）。 */
     val assrtToken: Flow<String> = context.settingsDataStore.data.map { it[Keys.ASSRT_TOKEN].orEmpty() }

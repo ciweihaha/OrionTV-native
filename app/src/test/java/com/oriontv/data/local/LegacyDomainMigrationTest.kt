@@ -18,6 +18,23 @@ class LegacyDomainMigrationTest {
     }
 
     @Test
+    fun `直播收藏与上次频道JSON里的旧域名一并改写`() {
+        // 第 95 轮：收藏/上次频道存的是频道播放地址 JSON，旧域名死链须改写。
+        assertEquals(
+            """[{"url":"https://live.ciweihaha.dpdns.org/ysp/cctv1.m3u8","name":"CCTV-1"}]""",
+            SettingsDataStore.migrateLegacyDomain(
+                """[{"url":"https://live.ciweihaha.win/ysp/cctv1.m3u8","name":"CCTV-1"}]""",
+            ),
+        )
+        assertEquals(
+            """{"url":"https://live.ciweihaha.dpdns.org/ysp/cctv5.m3u8","name":"CCTV-5"}""",
+            SettingsDataStore.migrateLegacyDomain(
+                """{"url":"https://live.ciweihaha.win/ysp/cctv5.m3u8","name":"CCTV-5"}""",
+            ),
+        )
+    }
+
+    @Test
     fun `新域名与用户自己的地址原样返回`() {
         assertEquals(
             "https://live.ciweihaha.dpdns.org/live.m3u",
