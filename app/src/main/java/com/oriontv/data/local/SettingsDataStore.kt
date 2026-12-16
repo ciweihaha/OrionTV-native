@@ -52,10 +52,27 @@ class SettingsDataStore @Inject constructor(
          * 第 95 轮域名迁移：已存设置里若是旧域名 ciweihaha.win 的地址
          * （2026-12-14 已过期），读出时改写到新域名 ciweihaha.dpdns.org，
          * 子域名与路径不变；用户自己的其他地址原样返回。
+         *
+         * 只改主机名部分（与 mytv / OrionTV-build 同款）：原先整串 replace
+         * 会把路径/参数里出现的 ".ciweihaha.win" 也改掉，还会把
+         * ciweihaha.win.evil.com 这类仿冒主机改成看着像自家的
+         * ciweihaha.dpdns.org.evil.com。收藏/上次频道存的是含多个地址的
+         * JSON，所以逐个 URL 的 authority 主机名匹配、全部改写；
+         * userinfo 与端口原样保留。
          */
+        private val URL_HOST = Regex("""(?i)(://(?:[^/@\s"']*@)?)([a-z0-9.-]+)""")
+
         fun migrateLegacyDomain(url: String): String =
-            url.replace(".ciweihaha.win", ".ciweihaha.dpdns.org")
-                .replace("//ciweihaha.win", "//ciweihaha.dpdns.org")
+            URL_HOST.replace(url) { match ->
+                val host = match.groupValues[2].lowercase()
+                val newHost = when {
+                    host == "ciweihaha.win" -> "ciweihaha.dpdns.org"
+                    host.endsWith(".ciweihaha.win") ->
+                        host.removeSuffix(".ciweihaha.win") + ".ciweihaha.dpdns.org"
+                    else -> match.groupValues[2]
+                }
+                match.groupValues[1] + newHost
+            }
     }
     private object Keys {
         val API_BASE_URL = stringPreferencesKey("apiBaseUrl")

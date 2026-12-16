@@ -35,6 +35,41 @@ class LegacyDomainMigrationTest {
     }
 
     @Test
+    fun `仿冒主机与路径里的旧域名不动`() {
+        // 只改主机名：ciweihaha.win.evil.com 仍是别人的站，不能改成
+        // 看着像自家的 ciweihaha.dpdns.org.evil.com；路径/参数里出现
+        // 旧域名也不动。
+        assertEquals(
+            "https://ciweihaha.win.evil.com/live.m3u",
+            SettingsDataStore.migrateLegacyDomain("https://ciweihaha.win.evil.com/live.m3u"),
+        )
+        assertEquals(
+            "https://evilciweihaha.win/live.m3u",
+            SettingsDataStore.migrateLegacyDomain("https://evilciweihaha.win/live.m3u"),
+        )
+        assertEquals(
+            "https://example.com/.ciweihaha.win/live.m3u?u=//ciweihaha.win",
+            SettingsDataStore.migrateLegacyDomain(
+                "https://example.com/.ciweihaha.win/live.m3u?u=//ciweihaha.win",
+            ),
+        )
+    }
+
+    @Test
+    fun `端口保留且JSON里多个旧域名地址全部改写`() {
+        assertEquals(
+            "https://live.ciweihaha.dpdns.org:8443/live.m3u",
+            SettingsDataStore.migrateLegacyDomain("https://live.ciweihaha.win:8443/live.m3u"),
+        )
+        assertEquals(
+            """[{"url":"https://live.ciweihaha.dpdns.org/a.m3u8"},{"url":"https://ysp.ciweihaha.dpdns.org/b.m3u8"}]""",
+            SettingsDataStore.migrateLegacyDomain(
+                """[{"url":"https://live.ciweihaha.win/a.m3u8"},{"url":"https://ysp.ciweihaha.win/b.m3u8"}]""",
+            ),
+        )
+    }
+
+    @Test
     fun `新域名与用户自己的地址原样返回`() {
         assertEquals(
             "https://live.ciweihaha.dpdns.org/live.m3u",
