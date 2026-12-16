@@ -43,7 +43,15 @@ object LiveCacheCodec {
         runCatching { json.decodeFromString<M3uCache>(text) }.getOrNull()
             // 脏缓存（urls:[] 的频道）解码成功后 Channel.url 会崩溃：
             // 解码时直接滤掉 urls 为空的频道（url 本身也已改 firstOrNull 兜底）。
-            ?.let { cache -> cache.copy(channels = cache.channels.filter { it.urls.isNotEmpty() }) }
+            // 第 97 轮：频道数同样封顶到解析上限——5MB 缓存里塞短频道可解出
+            // 远超 MAX_CHANNELS 条，进内存列表/UI 与解析路径口径不一致。
+            ?.let { cache ->
+                cache.copy(
+                    channels = cache.channels
+                        .filter { it.urls.isNotEmpty() }
+                        .take(M3uParser.MAX_CHANNELS),
+                )
+            }
 
     fun encodeEpg(cache: EpgCache, json: Json): String? {
         val text = json.encodeToString(cache)
@@ -76,8 +84,11 @@ class LiveCacheStore @Inject constructor(
 
     fun readM3uCache(m3uUrl: String): M3uCache? {
         val file = m3uFile(m3uUrl)
-        if (!file.exists()) return null
-        return runCatching { LiveCacheCodec.decodeM3u(file.readText(), json) }.getOrNull()
+        // 第 97 轮：读侧同样封顶——写侧有 5MB 上限，读侧原来 file.readText()
+        // 无上限，缓存文件一旦损坏/被写坏成超大文件，整份读进内存再解码
+        // 可直接 OOM；超上限按无缓存处理、走网络重拉。
+        val text = readCacheTextCapped(file, LiveCacheCodec.MAX_M3U_CACHE_BYTES) ?: return null
+        return runCatching { LiveCacheCodec.decodeM3u(text, json) }.getOrNull()
     }
 
     fun saveM3uCache(m3uUrl: String, channels: List<M3uParser.Channel>) {
@@ -94,8 +105,9 @@ class LiveCacheStore @Inject constructor(
 
     fun readEpgCache(): EpgCache? {
         val file = epgFile()
-        if (!file.exists()) return null
-        return runCatching { LiveCacheCodec.decodeEpg(file.readText(), json) }.getOrNull()
+        // 第 97 轮：读侧封顶与 M3U 同款（EPG 上限 3MB，见 readM3uCache）。
+        val text = readCacheTextCapped(file, ApiClient.MAX_CACHE_BYTES) ?: return null
+        return runCatching { LiveCacheCodec.decodeEpg(text, json) }.getOrNull()
     }
 
     fun saveEpgCache(data: EpgParser.EpgData) {
@@ -110,6 +122,17 @@ class LiveCacheStore @Inject constructor(
         // 跑 prune 且只认 m3u_cache_ 前缀，EPG 的孤儿永无清理路径。
         runCatching { pruneStaleEpgCacheFiles(context.filesDir) }
     }
+}
+
+/**
+ * 第 97 轮：封顶读缓存文件——文件不存在或超过 [maxBytes] 返回 null
+ * （按无缓存处理），不把超大/损坏文件整份读进内存。纯函数，可单测。
+ * 先查 length 再读：length 与实际读取之间文件被换大的竞态只剩同进程
+ * 自己的原子写（写侧同上限），不构成实际风险。
+ */
+internal fun readCacheTextCapped(file: File, maxBytes: Long): String? {
+    if (!file.exists() || file.length() > maxBytes) return null
+    return runCatching { file.readText() }.getOrNull()
 }
 
 /**

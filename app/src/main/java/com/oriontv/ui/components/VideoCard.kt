@@ -32,6 +32,7 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
+import com.oriontv.data.local.SettingsDataStore
 import com.oriontv.ui.theme.OrionColors
 import com.oriontv.ui.theme.OrionTextStyles
 
@@ -163,10 +164,16 @@ fun VideoCard(
 @Composable
 fun posterImageRequest(url: String): ImageRequest {
     val context = LocalContext.current
+    // 第 97 轮：海报地址先过旧域名迁移——收藏/播放记录的封面是迁移前存下的，
+    // cover 若走自家图片代理（movie.ciweihaha.win/…），旧域名已过期，
+    // 不改写就永久灰图；设置/直播收藏第 95 轮已迁，海报这条漏了。
+    // 只改主机名（仿冒主机不改，见 SettingsDataStore.migrateLegacyDomain），
+    // 豆瓣/第三方图床原样通过。
+    val migratedUrl = SettingsDataStore.migrateLegacyDomain(url)
     return ImageRequest.Builder(context)
-        .data(url)
+        .data(migratedUrl)
         .apply {
-            val host = runCatching { java.net.URL(url).host.lowercase() }.getOrDefault("")
+            val host = runCatching { java.net.URL(migratedUrl).host.lowercase() }.getOrDefault("")
             if (host.endsWith(".doubanio.com")) {
                 httpHeaders(
                     NetworkHeaders.Builder()
@@ -189,11 +196,15 @@ private val DOUBAN_IMG_HOST_REGEX = Regex("""https?://(img\d+\.doubanio\.com)/""
  */
 fun posterLoadAttempts(url: String): List<String> {
     if (url.isBlank()) return emptyList()
-    val host = DOUBAN_IMG_HOST_REGEX.find(url)?.groupValues?.getOrNull(1)
-        ?: return listOf(url, url)
+    // 第 97 轮：候选地址同样先过旧域名迁移（见 posterImageRequest），
+    // 否则重试的还是过期域名、两次都必失败。
+    val migratedUrl = SettingsDataStore.migrateLegacyDomain(url)
+    val host = DOUBAN_IMG_HOST_REGEX.find(migratedUrl)?.groupValues?.getOrNull(1)
+        ?: return listOf(migratedUrl, migratedUrl)
     val alternates = listOf("img1.doubanio.com", "img2.doubanio.com", "img9.doubanio.com")
         .filter { it != host }
-    return listOf(url, url) + alternates.take(2).map { alt -> url.replaceFirst(host, alt) }
+    return listOf(migratedUrl, migratedUrl) +
+        alternates.take(2).map { alt -> migratedUrl.replaceFirst(host, alt) }
 }
 
 /** 单次海报尝试的最长等待（毫秒）。豆瓣某台 CDN 机子故障时请求可能挂起

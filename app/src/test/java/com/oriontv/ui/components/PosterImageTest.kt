@@ -40,6 +40,23 @@ class PosterImageTest {
     }
 
     @Test
+    fun `legacy domain poster is migrated to new domain`() {
+        // 第 97 轮：收藏/播放记录里迁移前存下的封面若走自家图片代理
+        // （旧域名 ciweihaha.win 已过期），候选地址须先改写新域名，
+        // 否则两次重试都打过期域名、永久灰图。
+        val url = "https://movie.ciweihaha.win/api/image-proxy?url=x.jpg"
+        val migrated = "https://movie.ciweihaha.dpdns.org/api/image-proxy?url=x.jpg"
+        assertEquals(listOf(migrated, migrated), posterLoadAttempts(url))
+    }
+
+    @Test
+    fun `spoof legacy host poster is not migrated`() {
+        // 仿冒主机 ciweihaha.win.evil.com 不是自家站，不改写。
+        val url = "https://ciweihaha.win.evil.com/x.jpg"
+        assertEquals(listOf(url, url), posterLoadAttempts(url))
+    }
+
+    @Test
     fun `blank poster url has no attempts`() {
         assertEquals(emptyList<String>(), posterLoadAttempts(""))
         assertEquals(emptyList<String>(), posterLoadAttempts("   "))

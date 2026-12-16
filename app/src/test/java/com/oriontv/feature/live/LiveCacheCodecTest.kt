@@ -120,6 +120,32 @@ class LiveCacheCodecTest {
     }
 
     @Test
+    fun `capped cache read rejects oversized and missing files`() {
+        // 第 97 轮：读侧封顶——超上限/不存在按无缓存，不整份读进内存。
+        val dir = java.nio.file.Files.createTempDirectory("oriontv-capped-read-test").toFile()
+        try {
+            val small = java.io.File(dir, "small.json").apply { writeText("{}") }
+            assertEquals("{}", readCacheTextCapped(small, maxBytes = 10))
+            val big = java.io.File(dir, "big.json").apply { writeText("x".repeat(100)) }
+            assertNull(readCacheTextCapped(big, maxBytes = 10))
+            assertNull(readCacheTextCapped(java.io.File(dir, "missing.json"), maxBytes = 10))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `decoded m3u cache channels are capped at parse limit`() {
+        // 第 97 轮：缓存解码频道数与解析上限同口径。
+        val many = (1..M3uParser.MAX_CHANNELS + 5).map { i ->
+            M3uParser.Channel(id = "http://a/$i", name = "C$i", urls = listOf("http://a/$i"))
+        }
+        val encoded = LiveCacheCodec.encodeM3u(M3uCache(ts = 0L, channels = many), json)
+        val decoded = LiveCacheCodec.decodeM3u(encoded!!, json)
+        assertEquals(M3uParser.MAX_CHANNELS, decoded?.channels?.size)
+    }
+
+    @Test
     fun `prune removes stale m3u cache files but keeps current and others`() {
         // D-P2-14：换 m3u 地址后旧缓存文件不再永久残留。
         val dir = java.nio.file.Files.createTempDirectory("oriontv-prune-test").toFile()
