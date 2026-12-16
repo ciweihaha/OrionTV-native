@@ -32,6 +32,19 @@ class UpdateServiceTest {
     }
 
     @Test
+    fun `mirror fallback urls wrap github release assets`() {
+        // 第 96 轮：ghfast 国内镜像回落，地址就是镜像前缀 + Release 资产。
+        assertEquals(
+            "https://ghfast.top/https://github.com/ciweihaha/OrionTV-native/releases/download/v2.0.39/orionTV.2.0.39.apk",
+            UpdateService.mirrorDownloadUrl("2.0.39"),
+        )
+        assertEquals(
+            "https://ghfast.top/https://github.com/ciweihaha/OrionTV-native/releases/download/v2.0.39/orionTV.2.0.39.apk.sha256",
+            UpdateService.mirrorSha256Url("2.0.39"),
+        )
+    }
+
+    @Test
     fun `sha256 file parses both formats`() {
         assertEquals(
             "abc123",

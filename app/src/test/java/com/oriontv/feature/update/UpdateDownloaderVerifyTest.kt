@@ -83,9 +83,10 @@ class UpdateDownloaderVerifyTest {
     }
 
     @Test
-    fun `download falls back to github release when primary sha fails`() {
-        // 第 93 轮：dl 主路校验地址 404（域名过期）时改走 GitHub
-        // Release 的 .sha256 + APK 一对，主路 APK 不再白等重试。
+    fun `download falls back to mirror when primary sha fails`() {
+        // 第 93 轮：dl 主路校验地址 404（域名过期）时改走回落的
+        // .sha256 + APK 一对，主路 APK 不再白等重试。
+        // 第 96 轮：回落先走 ghfast 国内镜像，镜像通就不碰 GitHub 直连。
         val dir = Files.createTempDirectory("oriontv-verify-github-test").toFile()
         try {
             val expected = UpdateService.sha256Hex(apkBytes)
@@ -120,8 +121,51 @@ class UpdateDownloaderVerifyTest {
             val result = runBlocking { downloader.downloadAndVerify("2.0.0", dest) }
             assertEquals(dest, result)
             assertTrue(dest.readBytes().contentEquals(apkBytes))
-            // 主路只碰了校验地址一次，下载全走 github.com。
+            // 主路只碰了校验地址一次，校验+下载全走 ghfast 镜像。
             assertEquals(1, seenHosts.count { it == "dl.ciweihaha.dpdns.org" })
+            assertTrue(seenHosts.count { it == "ghfast.top" } >= 2)
+            assertEquals(0, seenHosts.count { it == "github.com" })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `download falls back to github when primary and mirror fail`() {
+        // 第 96 轮：dl 与 ghfast 镜像全 404（校验+下载都挂）时，
+        // 最后回落 GitHub 直连的 .sha256 + APK。
+        val dir = Files.createTempDirectory("oriontv-verify-mirror-github-test").toFile()
+        try {
+            val expected = UpdateService.sha256Hex(apkBytes)
+            val seenHosts = mutableListOf<String>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                seenHosts += request.url.host
+                when {
+                    request.url.host == "dl.ciweihaha.dpdns.org" ||
+                        request.url.host == "ghfast.top" ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(404).message("test")
+                            .body("".toResponseBody(null)).build()
+                    request.url.toString().contains(".sha256") ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body("$expected  orionTV.2.0.0.apk".toResponseBody("text/plain".toMediaTypeOrNull()))
+                            .build()
+                    else ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body(apkBytes.toResponseBody("application/vnd.android.package-archive".toMediaTypeOrNull()))
+                            .build()
+                }
+            }.build()
+            val downloader = UpdateDownloader(client, Dispatchers.Unconfined)
+            val dest = File(dir, "OrionTV_v2.0.0.apk")
+            val result = runBlocking { downloader.downloadAndVerify("2.0.0", dest) }
+            assertEquals(dest, result)
+            assertTrue(dest.readBytes().contentEquals(apkBytes))
+            assertEquals(1, seenHosts.count { it == "dl.ciweihaha.dpdns.org" })
+            assertTrue(seenHosts.count { it == "ghfast.top" } >= 2)
             assertTrue(seenHosts.count { it == "github.com" } >= 2)
         } finally {
             dir.deleteRecursively()
