@@ -323,6 +323,41 @@ class LiveControllerTest {
     }
 
     @Test
+    fun `favorite url set stays in sync across setFavorites and toggle`() {
+        // 三轮闭环 R2：收藏集合缓存——构造/setFavorites/toggle 三处变更
+        // 后 isFavorite 与收藏分组都必须立刻反映，不留旧集合。
+        val c = LiveController(
+            threeChannels,
+            favorites = listOf(LiveFavChannel("http://a/5.m3u8", "CCTV-5")),
+        )
+        assertTrue(c.isFavorite(threeChannels[1]))
+        c.setFavorites(listOf(LiveFavChannel("http://a/gd.m3u8", "广东卫视")))
+        assertFalse(c.isFavorite(threeChannels[1]))
+        assertTrue(c.isFavorite(threeChannels[2]))
+        assertEquals(
+            listOf("广东卫视"),
+            c.channelsForGroup(LiveController.FAV_GROUP).map { it.name },
+        )
+        assertFalse(c.toggleFavorite(threeChannels[2]))
+        assertFalse(c.isFavorite(threeChannels[2]))
+        assertTrue(c.channelsForGroup(LiveController.FAV_GROUP).isEmpty())
+    }
+
+    @Test
+    fun `setFavorites dedupes by url and caps at write limit`() {
+        // 三轮闭环 R3：脏/存量收藏读入去重+封顶，与写侧同口径。
+        val c = LiveController(threeChannels)
+        val dirty = listOf(
+            LiveFavChannel("http://a/1.m3u8", "CCTV-1"),
+            LiveFavChannel("http://a/1.m3u8", "CCTV-1重复"),
+        ) + (1..105).map { LiveFavChannel("http://a/x$it.m3u8", "台$it") }
+        c.setFavorites(dirty)
+        assertEquals(100, c.favorites.size)
+        assertEquals("CCTV-1", c.favorites.first().name)
+        assertEquals(c.favorites.size, c.favorites.map { it.url }.distinct().size)
+    }
+
+    @Test
     fun `favorites cap at 100`() {
         val many = (1..101).map { channel("台$it", listOf("http://a/$it.m3u8")) }
         val c = LiveController(many)

@@ -99,7 +99,17 @@ internal fun resolvePanelFocusIndex(
 internal fun isPanelChannelFavorite(
     channel: M3uParser.Channel,
     favorites: List<LiveFavChannel>,
-): Boolean = channel.urls.any { url -> favorites.any { it.url == url } }
+): Boolean = isPanelChannelFavorite(channel, favorites.map { it.url }.toSet())
+
+/**
+ * 三轮闭环 R2：面板行星标按预建收藏 URL 集合查（O(线路数)）——原实现
+ * 每行渲染都线性扫收藏表，面板 tick/焦点移动全量重组时是
+ * 可见行数×收藏数；集合由面板 remember(favorites) 建一次。
+ */
+internal fun isPanelChannelFavorite(
+    channel: M3uParser.Channel,
+    favUrls: Set<String>,
+): Boolean = channel.urls.any { it in favUrls }
 
 /** 频道行是否消费按键（可单测）：EPG 弹窗打开时不消费，焦点事件交给弹窗处理。 */
 internal fun shouldConsumeChannelRowKey(epgDialogOpen: Boolean): Boolean = !epgDialogOpen
@@ -1245,21 +1255,33 @@ private fun ChannelPanel(
             val hasCurrentInGroup = currentChannel?.let { current ->
                 filtered.any { it === current }
             } ?: false
+            // 三轮闭环 R2：全表下标与收藏集合各预建一次——原实现每行
+            // key 与 globalIndex 各调一次 indexOfChannel 线性扫全表
+            // （大源 2 万台时每行两遍全扫），星标再扫收藏表。
+            val globalIndexByIdentity = remember(uiState.channels) {
+                java.util.IdentityHashMap<M3uParser.Channel, Int>().apply {
+                    uiState.channels.forEachIndexed { i, c -> put(c, i) }
+                }
+            }
+            val panelFavUrls = remember(uiState.favorites) {
+                uiState.favorites.map { it.url }.toSet()
+            }
             LazyColumn(
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 // 行 key 用全表下标：同 URL 出现多次时 url 会撞 key（P2-4），全表下标唯一且稳定。
-                itemsIndexed(filtered, key = { _, channel -> LiveController.indexOfChannel(uiState.channels, channel) }) { index, channel ->
+                itemsIndexed(filtered, key = { _, channel -> globalIndexByIdentity[channel] ?: LiveController.indexOfChannel(uiState.channels, channel) }) { index, channel ->
                     // 同 URL 出现多次时按对象身份定位全表下标（P2-4），不落到第一条。
-                    val globalIndex = LiveController.indexOfChannel(uiState.channels, channel)
+                    val globalIndex = globalIndexByIdentity[channel]
+                        ?: LiveController.indexOfChannel(uiState.channels, channel)
                     val isCurrent = globalIndex == uiState.currentIndex
                     ChannelRow(
                         number = "${globalIndex + 1}",
                         channel = channel,
                         isCurrent = isCurrent,
-                        isFavorite = isPanelChannelFavorite(channel, uiState.favorites),
+                        isFavorite = isPanelChannelFavorite(channel, panelFavUrls),
                         epg = uiState.epg,
                         nowMs = uiState.nowMs,
                         // 当前台在分组里落当前行；不在时落第 0 行（与上面滚动落点一致）。

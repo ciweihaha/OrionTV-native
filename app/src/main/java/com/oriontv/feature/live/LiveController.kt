@@ -77,6 +77,14 @@ class LiveController(
     var favorites: List<LiveFavChannel> = favorites
         private set
 
+    /**
+     * 三轮闭环 R2：收藏 URL 集合缓存——isFavorite/toggleFavorite/
+     * channelsForGroup 原来每查一个频道就线性扫收藏表（面板每行渲染、
+     * 分组过滤全表时是 频道数×收藏数）；收藏只在 setFavorites/
+     * toggleFavorite 两处变，变时同步重建集合，查询恒 O(线路数)。
+     */
+    private var favUrlSet: Set<String> = favorites.map { it.url }.toSet()
+
     /** 连续失败计数（>5 停手）。 */
     var failCount: Int = 0
         private set
@@ -138,7 +146,11 @@ class LiveController(
     }
 
     fun setFavorites(newFavorites: List<LiveFavChannel>) {
-        favorites = newFavorites
+        // 三轮闭环 R3：读侧与写侧同口径——toggleFavorite 写侧封顶
+        // MAX_FAV_CHANNELS，存量/脏 JSON 读入原来不封顶不去重，
+        // 面板与分组过滤背着超限表。按 url 去重保首次（新在前），截上限。
+        favorites = newFavorites.distinctBy { it.url }.take(MAX_FAV_CHANNELS)
+        favUrlSet = favorites.map { it.url }.toSet()
     }
 
     /** 选台：换台回到主线路；手动换台清零失败计数，自动跳台不清零。 */
@@ -322,8 +334,7 @@ class LiveController(
         FAV_GROUP -> {
             // A6-P2-7：收藏匹配看频道全部线路，不只 urls[0]——M3U 轮换首线路
             // 后 urls[0] 变了，旧实现按 urls[0] 匹配，收藏的台直接消失。
-            val favUrls = favorites.map { it.url }.toSet()
-            channels.filter { channel -> channel.urls.any { it in favUrls } }
+            channels.filter { channel -> channel.urls.any { it in favUrlSet } }
         }
         ALL_GROUP -> channels
         else -> channels.filter { it.group == group }
@@ -332,8 +343,10 @@ class LiveController(
     /** 收藏/取消收藏当前频道；返回 true=已收藏，false=已取消。新的插头部，上限 100 条。 */
     fun toggleFavorite(channel: M3uParser.Channel): Boolean {
         // A6-P2-7：同上，任一线路命中即算已收藏；取消时按全部线路清掉。
-        return if (channel.urls.any { url -> favorites.any { it.url == url } }) {
-            favorites = favorites.filter { fav -> fav.url !in channel.urls }
+        return if (channel.urls.any { it in favUrlSet }) {
+            val channelUrls = channel.urls.toSet()
+            favorites = favorites.filter { fav -> fav.url !in channelUrls }
+            favUrlSet = favorites.map { it.url }.toSet()
             false
         } else {
             // 当前台正在播哪条线就存哪条（不是总存 urls[0]），轮换后仍能按
@@ -345,12 +358,13 @@ class LiveController(
             }
             favorites = (listOf(LiveFavChannel(urlToStore, channel.name)) + favorites)
                 .take(MAX_FAV_CHANNELS)
+            favUrlSet = favorites.map { it.url }.toSet()
             true
         }
     }
 
     fun isFavorite(channel: M3uParser.Channel): Boolean =
-        channel.urls.any { url -> favorites.any { it.url == url } }
+        channel.urls.any { it in favUrlSet }
 
     companion object {
         /** 断流自动处理上限：连续失败 >5 次停手（plan §5.3）。 */

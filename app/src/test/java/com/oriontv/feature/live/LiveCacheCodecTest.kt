@@ -146,6 +146,37 @@ class LiveCacheCodecTest {
     }
 
     @Test
+    fun `decoded epg cache programmes are capped at parse limit`() {
+        // 三轮闭环 R1：EPG 缓存解码与解析上限同口径（M3U 第 97 轮已封）。
+        val perChannel = EpgParser.MAX_PROGRAMMES / 2 + 10
+        val data = EpgParser.EpgData(
+            programmesByChannel = mapOf(
+                "a" to (1..perChannel).map { EpgParser.Programme("a", "P$it", it * 2L, it * 2L + 1) },
+                "b" to (1..perChannel).map { EpgParser.Programme("b", "P$it", it * 2L, it * 2L + 1) },
+                "c" to listOf(EpgParser.Programme("c", "尾台", 1L, 2L)),
+            ),
+            channelNames = mapOf("a" to "A台", "b" to "B台", "c" to "C台"),
+        )
+        val encoded = LiveCacheCodec.encodeEpg(EpgCache(ts = 0L, data = data), json)
+        val decoded = LiveCacheCodec.decodeEpg(encoded!!, json)
+        val total = decoded!!.data.programmesByChannel.values.sumOf { it.size }
+        assertEquals(EpgParser.MAX_PROGRAMMES, total)
+        // 被截空的尾台连台名一并去掉，不留无节目孤儿名
+        assertTrue("c" !in decoded.data.programmesByChannel)
+        assertTrue("c" !in decoded.data.channelNames)
+    }
+
+    @Test
+    fun `encode capped utf8 boundary cases`() {
+        // 三轮闭环 R1：字符数/字节数三区间——必超、必不超、中间精确量。
+        assertNull(LiveCacheCodec.encodeCapped("x".repeat(11), maxBytes = 10))
+        assertEquals("中文", LiveCacheCodec.encodeCapped("中文", maxBytes = 6))
+        // 中间区间：2 个中文字符 = 6 字节，上限 5 必拒、上限 6 放行
+        assertNull(LiveCacheCodec.encodeCapped("中文", maxBytes = 5))
+        assertEquals("abc", LiveCacheCodec.encodeCapped("abc", maxBytes = 3))
+    }
+
+    @Test
     fun `prune removes stale m3u cache files but keeps current and others`() {
         // D-P2-14：换 m3u 地址后旧缓存文件不再永久残留。
         val dir = java.nio.file.Files.createTempDirectory("oriontv-prune-test").toFile()

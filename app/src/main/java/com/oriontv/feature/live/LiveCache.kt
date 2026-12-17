@@ -34,10 +34,8 @@ object LiveCacheCodec {
      */
     const val MAX_M3U_CACHE_BYTES = ApiClient.MAX_M3U_BYTES
 
-    fun encodeM3u(cache: M3uCache, json: Json): String? {
-        val text = json.encodeToString(cache)
-        return text.takeIf { it.toByteArray(Charsets.UTF_8).size <= MAX_M3U_CACHE_BYTES }
-    }
+    fun encodeM3u(cache: M3uCache, json: Json): String? =
+        encodeCapped(json.encodeToString(cache), MAX_M3U_CACHE_BYTES)
 
     fun decodeM3u(text: String, json: Json): M3uCache? =
         runCatching { json.decodeFromString<M3uCache>(text) }.getOrNull()
@@ -53,13 +51,51 @@ object LiveCacheCodec {
                 )
             }
 
-    fun encodeEpg(cache: EpgCache, json: Json): String? {
-        val text = json.encodeToString(cache)
-        return text.takeIf { it.toByteArray(Charsets.UTF_8).size <= ApiClient.MAX_CACHE_BYTES }
+    fun encodeEpg(cache: EpgCache, json: Json): String? =
+        encodeCapped(json.encodeToString(cache), ApiClient.MAX_CACHE_BYTES)
+
+    /**
+     * 三轮闭环 R1：M3U/EPG 编码封顶共用一份（原两处各写一遍）。
+     * UTF-8 字节数恒在 [字符数, 字符数×3] 区间（代理对 2 字符 4 字节，
+     * 仍在区间内）：字符数已超上限必超、字符数×3 不超必不超，两种
+     * 常见情形都不用把整份 MB 级文本再 toByteArray 复制一遍量字节，
+     * 只有落在中间区间才精确量。
+     */
+    internal fun encodeCapped(text: String, maxBytes: Long): String? = when {
+        text.length > maxBytes -> null
+        text.length.toLong() * 3 <= maxBytes -> text
+        else -> text.takeIf { it.toByteArray(Charsets.UTF_8).size <= maxBytes }
     }
 
     fun decodeEpg(text: String, json: Json): EpgCache? =
         runCatching { json.decodeFromString<EpgCache>(text) }.getOrNull()
+            ?.let { cache ->
+                // 三轮闭环 R1：第 97 轮给 M3U 缓存解码封了频道数，EPG
+                // 缓存解码漏了同款口——3MB 里塞短节目可解出远超解析上限
+                // MAX_PROGRAMMES 条，全进内存/索引与解析路径口径不一致。
+                // 按原顺序截断到上限，被截空的台连台名一并去掉。
+                val total = cache.data.programmesByChannel.values.sumOf { it.size }
+                if (total <= EpgParser.MAX_PROGRAMMES) {
+                    cache
+                } else {
+                    var budget = EpgParser.MAX_PROGRAMMES
+                    val kept = LinkedHashMap<String, List<EpgParser.Programme>>()
+                    for ((id, programmes) in cache.data.programmesByChannel) {
+                        if (budget <= 0) break
+                        val take = programmes.take(budget)
+                        if (take.isNotEmpty()) {
+                            kept[id] = take
+                            budget -= take.size
+                        }
+                    }
+                    cache.copy(
+                        data = cache.data.copy(
+                            programmesByChannel = kept,
+                            channelNames = cache.data.channelNames.filterKeys { it in kept },
+                        ),
+                    )
+                }
+            }
 }
 
 /**
