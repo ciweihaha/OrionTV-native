@@ -115,9 +115,21 @@ fun mapPlayRecord(key: String, record: PlayRecord): HomeRowItem {
     )
 }
 
-/** 归一化片名（去空白小写）：agg 翻页去重用，vod_id 不可当全局唯一键。 */
-fun normalizeTitle(title: String): String =
-    title.lowercase().replace(WHITESPACE_REGEX, "")
+/** 归一化片名（去空白小写）：agg 翻页去重用，vod_id 不可当全局唯一键。
+ * 第 99 轮：无空白且无大写时原样返回（多数中文片名走此路），免 lowercase
+ * 拷贝 + 正则扫描；有空白/大写才走原路径，结果与旧实现一致。 */
+fun normalizeTitle(title: String): String {
+    var needsWork = false
+    for (ch in title) {
+        if (ch.isWhitespace() || ch.isUpperCase() || ch.isTitleCase()) { needsWork = true; break }
+    }
+    return if (needsWork) title.lowercase().replace(WHITESPACE_REGEX, "") else title
+}
+
+/** 第 99 轮：单行卡片上限（30 页 × 20 条）——原实现追加不截断，用户一直
+ * 向右翻行可无界堆卡片，且每次追加全量重算已有标题归一化（O(n²)），
+ * 低端电视长翻页内存与耗时双涨。600 张已远超正常浏览深度。 */
+const val MAX_ROW_ITEMS = 600
 
 /** agg 翻页追加时按归一化片名去重（同一部片可能在不同页以不同 vod_id 前缀重复出现）。 */
 fun dedupeAggItems(items: List<HomeRowItem>): List<HomeRowItem> {
@@ -128,14 +140,22 @@ fun dedupeAggItems(items: List<HomeRowItem>): List<HomeRowItem> {
 /**
  * 分类浏览分页：把新取回的一页追加到已有卡片后（纯函数，可单测）。
  * 已有卡片优先——新页里与已有卡片同名（归一化片名）的丢弃，不顶掉旧卡；
- * 新页内部也去重。追加后总长度不截断（分页行不走 HomeCache 的 40 条上限，
- * 缓存只存第 1 页）。
+ * 新页内部也去重。追加后总长度封顶 [MAX_ROW_ITEMS]（第 99 轮；分页行不走
+ * HomeCache 的 40 条上限，缓存只存第 1 页）。
  */
 fun appendPageItems(existing: List<HomeRowItem>, page: List<HomeRowItem>): List<HomeRowItem> {
-    if (page.isEmpty()) return existing
-    val seen = LinkedHashSet<String>()
+    if (page.isEmpty() || existing.size >= MAX_ROW_ITEMS) {
+        return if (existing.size > MAX_ROW_ITEMS) existing.take(MAX_ROW_ITEMS) else existing
+    }
+    val seen = LinkedHashSet<String>(existing.size + page.size)
     existing.forEach { seen.add(normalizeTitle(it.title)) }
-    return existing + page.filter { seen.add(normalizeTitle(it.title)) }
+    val room = MAX_ROW_ITEMS - existing.size
+    val fresh = ArrayList<HomeRowItem>(minOf(room, page.size))
+    for (item in page) {
+        if (fresh.size >= room) break
+        if (seen.add(normalizeTitle(item.title))) fresh.add(item)
+    }
+    return if (fresh.isEmpty()) existing else existing + fresh
 }
 
 /** “剩余 xx 分钟”：总时长 − 已播，向上取整分钟；播完/无时长时返回 null。 */

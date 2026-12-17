@@ -317,9 +317,27 @@ class HomeViewModel @Inject constructor(
                         }
                         page.isEmpty() -> state.onEmptyPage(state.advanceCursor(cursor))
                         else -> {
-                            newItems = page
-                            state.onPageLoaded(state.advanceCursor(cursor))
-                            break
+                            // 第 99 轮：整页全是已有卡片时零新增——当空页同款
+                            // 链式续取下一页（连续 3 页全重复才停），否则行尾
+                            // 焦点不动、分页卡死。追加结果直接复用，不再二次去重。
+                            val existing = _uiState.value.rows
+                                .firstOrNull { it.title == title }?.items.orEmpty()
+                            val merged = appendPageItems(existing, page)
+                            if (merged.size <= existing.size) {
+                                if (existing.size >= MAX_ROW_ITEMS) {
+                                    state.onCapReached()
+                                    break
+                                }
+                                state.onDuplicatePage(state.advanceCursor(cursor))
+                            } else {
+                                newItems = merged
+                                if (merged.size >= MAX_ROW_ITEMS) {
+                                    state.onCapReached()
+                                } else {
+                                    state.onPageLoaded(state.advanceCursor(cursor))
+                                }
+                                break
+                            }
                         }
                     }
                 }
@@ -333,7 +351,8 @@ class HomeViewModel @Inject constructor(
                             row
                         } else {
                             row.copy(
-                                items = if (newItems != null) appendPageItems(row.items, newItems) else row.items,
+                                // newItems 已是追加去重后的整行（第 99 轮），直接用。
+                                items = newItems ?: row.items,
                                 isLoadingMore = false,
                                 hasMore = state.hasMore,
                                 loadMoreError = if (failed) "加载更多失败，移开焦点再回来可重试" else null,

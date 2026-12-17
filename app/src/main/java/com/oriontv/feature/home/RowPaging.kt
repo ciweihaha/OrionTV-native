@@ -39,6 +39,10 @@ class RowPagingState(
     var consecutiveEmptyPages: Int = 0
         private set
 
+    /** 连续返回“整页全是已有卡片”的次数（第 99 轮，见 onDuplicatePage）。 */
+    var consecutiveDuplicatePages: Int = 0
+        private set
+
     fun canLoadMore(): Boolean = !isLoading && hasMore
 
     fun onLoadStarted() {
@@ -50,6 +54,29 @@ class RowPagingState(
         isLoading = false
         nextCursor = advancedCursor
         consecutiveEmptyPages = 0
+        consecutiveDuplicatePages = 0
+    }
+
+    /**
+     * 第 99 轮：一页取回非空但整页都是已有卡片（去重后零新增）——原实现
+     * 当成功页收尾，行尾焦点不动、onFocused 不再触发，分页就此卡死，
+     * 须移开焦点再回来才续取。与空页同款链式续取：游标推进、计数 +1，
+     * 连续 [MAX_CONSECUTIVE_DUPLICATE_PAGES] 页全重复才判到底（服务端
+     * 分页重叠通常只重叠一两页；无限续取会把接口打穿）。
+     */
+    fun onDuplicatePage(advancedCursor: Int) {
+        isLoading = false
+        nextCursor = advancedCursor
+        consecutiveDuplicatePages++
+        if (consecutiveDuplicatePages >= MAX_CONSECUTIVE_DUPLICATE_PAGES) {
+            hasMore = false
+        }
+    }
+
+    /** 第 99 轮：行内卡片已达上限（MAX_ROW_ITEMS），停止分页。 */
+    fun onCapReached() {
+        isLoading = false
+        hasMore = false
     }
 
     /**
@@ -97,6 +124,9 @@ class RowPagingState(
 
         /** 连续空页超过这个数就判到底，不再取。 */
         const val MAX_CONSECUTIVE_EMPTY_PAGES = 2
+
+        /** 连续整页全重复超过这个数就判到底，不再取（第 99 轮）。 */
+        const val MAX_CONSECUTIVE_DUPLICATE_PAGES = 3
     }
 }
 

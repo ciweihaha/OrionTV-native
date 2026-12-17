@@ -112,6 +112,47 @@ class RowPagingTest {
     }
 
     @Test
+    fun `duplicate pages chain until three in a row end pagination`() {
+        // 第 99 轮：整页全重复零新增时链式续取，连续 3 页才停；成功页清零。
+        val state = RowPagingState(RowSource.CMS, cmsType = 1)
+        state.onLoadStarted(); state.onDuplicatePage(state.advanceCursor(2))
+        assertTrue(state.hasMore); assertEquals(3, state.nextCursor)
+        state.onLoadStarted(); state.onDuplicatePage(state.advanceCursor(3))
+        assertTrue(state.hasMore)
+        state.onLoadStarted(); state.onPageLoaded(state.advanceCursor(4))
+        assertEquals(0, state.consecutiveDuplicatePages)
+        repeat(3) { i ->
+            state.onLoadStarted(); state.onDuplicatePage(state.advanceCursor(5 + i))
+        }
+        assertFalse(state.hasMore); assertFalse(state.canLoadMore())
+    }
+
+    @Test
+    fun `cap reached stops pagination`() {
+        val state = RowPagingState(RowSource.DOUBAN, doubanType = "movie", doubanTag = "热门")
+        state.onLoadStarted(); state.onCapReached()
+        assertFalse(state.hasMore); assertFalse(state.isLoading)
+    }
+
+    @Test
+    fun `appendPageItems caps row at MAX_ROW_ITEMS`() {
+        val existing = (1..MAX_ROW_ITEMS - 1).map { item("片$it") }
+        val merged = appendPageItems(existing, listOf(item("新片甲"), item("新片乙")))
+        assertEquals(MAX_ROW_ITEMS, merged.size)
+        assertEquals("新片甲", merged.last().title)
+        // 已达上限再追加零新增（loadMore 据此停分页）。
+        assertEquals(MAX_ROW_ITEMS, appendPageItems(merged, listOf(item("新片丙"))).size)
+    }
+
+    @Test
+    fun `normalizeTitle fast path matches legacy result`() {
+        assertEquals("庆余年", normalizeTitle("庆余年"))
+        assertEquals("庆余年", normalizeTitle(" 庆 余 年 "))
+        assertEquals("abc", normalizeTitle("Ab C"))
+        assertEquals("", normalizeTitle(""))
+    }
+
+    @Test
     fun `appendPageItems empty page returns existing unchanged`() {
         val existing = listOf(item("A"))
         assertEquals(existing, appendPageItems(existing, emptyList()))

@@ -8,6 +8,7 @@ import com.oriontv.data.repo.DetailSearchLogic
 import com.oriontv.feature.home.HomeRowItem
 import com.oriontv.feature.home.RowPagingState
 import com.oriontv.feature.home.RowSource
+import com.oriontv.feature.home.MAX_ROW_ITEMS
 import com.oriontv.feature.home.appendPageItems
 import com.oriontv.feature.home.dedupeAggItems
 import com.oriontv.feature.live.EpgParser
@@ -186,8 +187,9 @@ class StressTest {
             repeat(10) { deduped = dedupeAggItems(items) }
         }
         assertEquals(2_000, deduped.size)
+        // 第 99 轮：单行封顶 MAX_ROW_ITEMS，超限已有列表截断到上限。
         val appended = appendPageItems(deduped, items.take(100))
-        assertEquals(2_000, appended.size)
+        assertEquals(MAX_ROW_ITEMS, appended.size)
         assertTrue("home dedupe too slow: ${ms}ms", ms < 10_000)
     }
 
