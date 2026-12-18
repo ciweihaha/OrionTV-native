@@ -13,8 +13,11 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.oriontv.core.util.AppLog
 import java.util.concurrent.ConcurrentHashMap
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -102,7 +105,12 @@ class StreamHeaderRegistry(private val maxEntries: Int = MAX_ENTRIES) {
 private class HeaderInjectingHttpDataSourceFactory(
     private val registry: StreamHeaderRegistry,
 ) : HttpDataSource.Factory {
+    // 第 100 轮：连接/读超时由默认 8 秒放宽到 15 秒（见
+    // ResilientLoadErrorHandlingPolicy 类注释：清单经 Worker 转发、
+    // 家里网络慢，8 秒读超时会把慢响应误判成断流）。
     private val delegateFactory = DefaultHttpDataSource.Factory()
+        .setConnectTimeoutMs(ResilientLoadErrorHandlingPolicy.HTTP_CONNECT_TIMEOUT_MS)
+        .setReadTimeoutMs(ResilientLoadErrorHandlingPolicy.HTTP_READ_TIMEOUT_MS)
 
     override fun createDataSource(): HttpDataSource {
         val delegate = delegateFactory.createDataSource()
@@ -121,6 +129,71 @@ private class HeaderInjectingHttpDataSourceFactory(
     ): HttpDataSource.Factory {
         delegateFactory.setDefaultRequestProperties(defaultRequestProperties)
         return this
+    }
+}
+
+/**
+ * 第 100 轮：加载错误重试策略（纯逻辑部分可单测）——Media3 默认只重试
+ * 3 次、退避 0/1/2 秒就把错误抛给上层。直播清单经自家 Worker 转发、
+ * 家里网络到 CDN 又慢，清单刷新一抖（慢响应/503/票据轮换那一下 403）
+ * 3 次很快烧完，缓冲（央视清单窗口只有约 18 秒）耗尽后就断流，表现为
+ * “播约 40 多秒自动断”（播出+缓冲耗尽+30 秒看门狗）。清单/分片/渐进
+ * 直播改重试 6 次、退避 1/2/3/5/8 秒（窗口约 19 秒），扛过上游毛刺；
+ * 不可重试的错误（解析失败、文件不存在、明文被拦等）仍按默认立即抛，
+ * 点播死源不被拖慢（另有 20 秒就绪超时兜底换源）。
+ */
+@SuppressLint("UnsafeOptInUsageError") // LoadErrorHandlingPolicy 是 media3 UnstableApi
+class ResilientLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
+
+    override fun getMinimumLoadableRetryCount(dataType: Int): Int =
+        minimumRetryCount(dataType)
+
+    override fun getRetryDelayMsFor(
+        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
+    ): Long {
+        val defaultDelay = super.getRetryDelayMsFor(loadErrorInfo)
+        if (defaultDelay == C.TIME_UNSET) return C.TIME_UNSET
+        return retryDelayMs(loadErrorInfo.errorCount)
+    }
+
+    companion object {
+        /** 清单/分片/渐进直播的最小重试次数（默认 3 次太少，见类注释）。 */
+        const val LIVE_MIN_RETRY_COUNT = 6
+
+        /** 其他数据类型沿用 Media3 默认重试次数。 */
+        const val DEFAULT_MIN_RETRY_COUNT = 3
+
+        /** HTTP 连接超时（毫秒）：默认 8 秒，家里网络到 CDN 慢时不够。 */
+        const val HTTP_CONNECT_TIMEOUT_MS = 15_000
+
+        /** HTTP 读超时（毫秒）：默认 8 秒；清单经 Worker 转发实测可达数秒。 */
+        const val HTTP_READ_TIMEOUT_MS = 15_000
+
+        /** 开播前要攒的缓冲（毫秒）：直播实时到达，2 秒够起播。 */
+        const val BUFFER_FOR_PLAYBACK_MS = 2_000
+
+        /** 重缓冲后要攒的缓冲（毫秒）：默认 5 秒，实时流攒满等于多冻几秒。 */
+        const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 3_000
+
+        /** 按数据类型取最小重试次数（纯函数，可单测）。 */
+        fun minimumRetryCount(dataType: Int): Int = when (dataType) {
+            C.DATA_TYPE_MANIFEST,
+            C.DATA_TYPE_MEDIA,
+            C.DATA_TYPE_MEDIA_PROGRESSIVE_LIVE -> LIVE_MIN_RETRY_COUNT
+            else -> DEFAULT_MIN_RETRY_COUNT
+        }
+
+        /**
+         * 第几次失败后等多久再重试（纯函数，可单测）：1/2/3/5/8 秒递增、
+         * 封顶 8 秒；errorCount 从 1 起（Media3 语义），小于 1 按第 1 次算。
+         */
+        fun retryDelayMs(errorCount: Int): Long = when {
+            errorCount <= 1 -> 1_000L
+            errorCount == 2 -> 2_000L
+            errorCount == 3 -> 3_000L
+            errorCount == 4 -> 5_000L
+            else -> 8_000L
+        }
     }
 }
 
@@ -162,7 +235,23 @@ class PlayerManager @Inject constructor(
             HeaderInjectingHttpDataSourceFactory(streamHeaders),
         )
         return ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(dataSourceFactory)
+                    // 第 100 轮：清单/分片重试加码，扛上游毛刺不断流。
+                    .setLoadErrorHandlingPolicy(ResilientLoadErrorHandlingPolicy()),
+            )
+            .setLoadControl(
+                // 第 100 轮：min/max 缓冲沿用默认 50 秒（后台继续攒余量），
+                // 只降起播/重缓冲门槛，实时流卡一下能更快续播。
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                        DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                        ResilientLoadErrorHandlingPolicy.BUFFER_FOR_PLAYBACK_MS,
+                        ResilientLoadErrorHandlingPolicy.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                    )
+                    .build(),
+            )
             .build()
     }
 
@@ -305,6 +394,18 @@ class PlayerManager @Inject constructor(
     }
 
     fun play() {
+        player.play()
+    }
+
+    /**
+     * 第 100 轮：落后直播窗口（BEHIND_LIVE_WINDOW）时跳回直播边缘重播
+     * 同一条线路——清单窗口滑过去了、当前位置已不在窗口内，seek 到默认
+     * 位置（直播边缘）+ prepare 即可恢复，不必换线/跳台。调用方负责
+     * 次数封顶（窗口内重试上限），防过期清单死循环。
+     */
+    fun restartAtLiveEdge() {
+        player.seekToDefaultPosition()
+        player.prepare()
         player.play()
     }
 

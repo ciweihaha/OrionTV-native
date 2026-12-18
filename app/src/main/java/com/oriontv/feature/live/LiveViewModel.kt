@@ -96,9 +96,50 @@ class LiveViewModel @Inject constructor(
         isForeground = foreground
     }
 
+    /** 第 100 轮：落后直播窗口同线重试的时间戳（60 秒窗口封顶，见 shouldRetryBehindLiveWindow）。 */
+    private var behindLiveWindowRetryTimestamps: List<Long> = emptyList()
+
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
+            // 第 100 轮：落后直播窗口先同线跳回直播边缘重试（窗口内封顶），
+            // 不直接走换线/跳台链——清单窗口滑动是常态，换线解决不了。
+            if (
+                playerManager.isCurrentOwner(playbackToken) &&
+                shouldHandlePlaybackError(pageActive) &&
+                error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+            ) {
+                val now = System.currentTimeMillis()
+                behindLiveWindowRetryTimestamps =
+                    pruneRetryWindow(behindLiveWindowRetryTimestamps, now)
+                if (shouldRetryBehindLiveWindow(error.errorCode, behindLiveWindowRetryTimestamps.size)) {
+                    behindLiveWindowRetryTimestamps = behindLiveWindowRetryTimestamps + now
+                    playerManager.restartAtLiveEdge()
+                    return
+                }
+            }
             handlePlaybackError()
+        }
+
+        override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            // 第 100 轮：当前台播完自动滑到预加载的下一台（AUTO）= 当前台
+            // 断流（有限窗口清单播完/连接被掐后播完已缓冲部分）。旧实现
+            // 没接这个回调：画面悄悄变成下一台、UI 还显示当前台，下一台
+            // 再播完就彻底停住——“播约 40 多秒自动断”。按断流处理当前台
+            // （刷新链接重播/备用线路/跳台链），不认这个自动跳台。
+            // 手动瞬切走 seekToNextMediaItem，reason 是 SEEK，不经这里。
+            if (
+                shouldHandleAutoAdvance(
+                    reason = reason,
+                    isOwner = playerManager.isCurrentOwner(playbackToken),
+                    pageActive = pageActive,
+                    playbackStarted = playbackStarted,
+                )
+            ) {
+                // 先停掉已滑过去的下一台，不让它顶着当前台的 UI 继续播；
+                // 随后断流链重播当前台（刷新链接/备用线路/跳台）。
+                playerManager.stop()
+                handlePlaybackError()
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -135,6 +176,21 @@ class LiveViewModel @Inject constructor(
                 armStallWatchdog()
             } else if (!buffering) {
                 stallWatchdogJob?.cancel()
+            }
+            // 第 100 轮：直播播完（STATE_ENDED）按断流处理——旧实现没接：
+            // 有限窗口清单播完/连接被源站掐断后播完已缓冲部分就停住，
+            // 无错误回调、看门狗又因不在缓冲被撤防，永远不恢复
+            // （“播约 40 多秒自动断”的一条路）。失败页已出时不再重复处理。
+            if (
+                shouldHandleLiveEnded(
+                    playbackState = playbackState,
+                    isOwner = true,
+                    pageActive = pageActive,
+                    playbackStarted = playbackStarted,
+                    playbackFailed = _uiState.value.playbackFailed,
+                )
+            ) {
+                handlePlaybackError()
             }
         }
     }
@@ -407,6 +463,9 @@ class LiveViewModel @Inject constructor(
         stablePlayJob?.cancel()
         // 第 82 轮 v2.0.25：新开播即撤掉旧台的卡死看门狗（新会话首播缓冲由就绪超时管）。
         stallWatchdogJob?.cancel()
+        // 第 100 轮：新开播即清落后窗口重试计数（同线跳边缘重试不经这里，
+        // 窗口封顶在那条路上仍然有效；换台/断流链重播是新会话，重新数）。
+        behindLiveWindowRetryTimestamps = emptyList()
         val url = controller.currentUrl ?: return
         // 第 92 轮：挂媒体项之前登记这条线路的请求头（M3U EXTVLCOPT /
         // 管道后缀），manifest 首请求与后续分片都带得上。
@@ -1216,6 +1275,56 @@ class LiveViewModel @Inject constructor(
             isOwner: Boolean,
             pageActive: Boolean,
         ): Boolean = stillBuffering && playingConfirmed && isOwner && pageActive
+
+        /** 第 100 轮：落后直播窗口同线重试上限（60 秒窗口内最多 5 次）。 */
+        const val MAX_BEHIND_LIVE_WINDOW_RETRIES = 5
+
+        /** 第 100 轮：落后窗口重试计数窗口（毫秒）：窗口外旧记录清掉。 */
+        const val BEHIND_LIVE_WINDOW_RETRY_WINDOW_MS = 60_000L
+
+        /**
+         * 第 100 轮：直播播完是否按断流处理（可单测）——STATE_ENDED 且
+         * 播放器归本页、页面在前台、确实开播过、失败页还没出时才处理；
+         * 离页/未开播/已落失败页的播完不重复推进失败计数。
+         */
+        internal fun shouldHandleLiveEnded(
+            playbackState: Int,
+            isOwner: Boolean,
+            pageActive: Boolean,
+            playbackStarted: Boolean,
+            playbackFailed: Boolean,
+        ): Boolean = playbackState == Player.STATE_ENDED && isOwner &&
+            pageActive && playbackStarted && !playbackFailed
+
+        /**
+         * 第 100 轮：自动滑到预加载下一台是否按当前台断流处理（可单测）——
+         * 只有 AUTO 原因（当前项播完自动前进）才算；手动瞬切是 SEEK、
+         * 挂新项是 PLAYLIST_CHANGED，都不算。归属/前台/已开播门控同播完。
+         */
+        internal fun shouldHandleAutoAdvance(
+            reason: Int,
+            isOwner: Boolean,
+            pageActive: Boolean,
+            playbackStarted: Boolean,
+        ): Boolean = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+            isOwner && pageActive && playbackStarted
+
+        /**
+         * 第 100 轮：落后直播窗口该不该同线跳回边缘再试（可单测）——是
+         * BEHIND_LIVE_WINDOW 且窗口内已重试次数未到上限；超限走正常
+         * 断流链（刷新链接/备用线路/跳台），防过期清单死循环。
+         */
+        internal fun shouldRetryBehindLiveWindow(errorCode: Int, retriesInWindow: Int): Boolean =
+            errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                retriesInWindow < MAX_BEHIND_LIVE_WINDOW_RETRIES
+
+        /**
+         * 第 100 轮：清掉计数窗口外的重试时间戳（可单测）——只留
+         * [nowMs] 往前 [BEHIND_LIVE_WINDOW_RETRY_WINDOW_MS] 内的记录；
+         * 播稳超过窗口后偶尔一次落后重新数，不和旧记录叠加判死刑。
+         */
+        internal fun pruneRetryWindow(timestamps: List<Long>, nowMs: Long): List<Long> =
+            timestamps.filter { nowMs - it < BEHIND_LIVE_WINDOW_RETRY_WINDOW_MS }
 
         /**
          * 刷新后 EPG 弹窗应持的新频道对象（可单测，第 7 轮 P2-12）：在新表里按

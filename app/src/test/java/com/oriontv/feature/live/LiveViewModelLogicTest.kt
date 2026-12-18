@@ -1,5 +1,7 @@
 package com.oriontv.feature.live
 
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -283,5 +285,103 @@ class LiveViewModelLogicTest {
         // 超时叠加、失败计数多算一次。
         assertTrue(LiveController.STALL_WATCHDOG_MS > LiveViewModel.LIVE_READY_TIMEOUT_MS)
         assertEquals(30_000L, LiveController.STALL_WATCHDOG_MS)
+    }
+
+    @Test
+    fun `live ended is treated as disconnect only when owned foreground and started`() {
+        // 第 100 轮：直播播完（STATE_ENDED）旧实现不处理，播完已缓冲部分
+        // 就停住不恢复；现在按断流处理，但离页/未开播/已落失败页不重复算。
+        assertTrue(
+            LiveViewModel.shouldHandleLiveEnded(
+                playbackState = Player.STATE_ENDED, isOwner = true,
+                pageActive = true, playbackStarted = true, playbackFailed = false,
+            ),
+        )
+        assertFalse(
+            LiveViewModel.shouldHandleLiveEnded(
+                playbackState = Player.STATE_READY, isOwner = true,
+                pageActive = true, playbackStarted = true, playbackFailed = false,
+            ),
+        )
+        assertFalse(
+            LiveViewModel.shouldHandleLiveEnded(
+                playbackState = Player.STATE_ENDED, isOwner = false,
+                pageActive = true, playbackStarted = true, playbackFailed = false,
+            ),
+        )
+        assertFalse(
+            LiveViewModel.shouldHandleLiveEnded(
+                playbackState = Player.STATE_ENDED, isOwner = true,
+                pageActive = false, playbackStarted = true, playbackFailed = false,
+            ),
+        )
+        assertFalse(
+            LiveViewModel.shouldHandleLiveEnded(
+                playbackState = Player.STATE_ENDED, isOwner = true,
+                pageActive = true, playbackStarted = false, playbackFailed = false,
+            ),
+        )
+        assertFalse(
+            LiveViewModel.shouldHandleLiveEnded(
+                playbackState = Player.STATE_ENDED, isOwner = true,
+                pageActive = true, playbackStarted = true, playbackFailed = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `auto advance to preloaded next channel is treated as disconnect`() {
+        // 第 100 轮：当前台播完自动滑到预加载下一台（AUTO）旧实现不处理，
+        // 画面悄悄换台、再播完彻底停；手动瞬切（SEEK）/挂新项
+        // （PLAYLIST_CHANGED）不算断流。
+        assertTrue(
+            LiveViewModel.shouldHandleAutoAdvance(
+                reason = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                isOwner = true, pageActive = true, playbackStarted = true,
+            ),
+        )
+        assertFalse(
+            LiveViewModel.shouldHandleAutoAdvance(
+                reason = Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
+                isOwner = true, pageActive = true, playbackStarted = true,
+            ),
+        )
+        assertFalse(
+            LiveViewModel.shouldHandleAutoAdvance(
+                reason = Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
+                isOwner = true, pageActive = true, playbackStarted = true,
+            ),
+        )
+        assertFalse(
+            LiveViewModel.shouldHandleAutoAdvance(
+                reason = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                isOwner = true, pageActive = false, playbackStarted = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `behind live window retries on same line up to window cap`() {
+        // 第 100 轮：落后直播窗口先同线跳回边缘重试，60 秒窗口内最多
+        // 5 次，超限走正常断流链；其他错误不走这条路。
+        val code = PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+        assertTrue(LiveViewModel.shouldRetryBehindLiveWindow(code, retriesInWindow = 0))
+        assertTrue(LiveViewModel.shouldRetryBehindLiveWindow(code, retriesInWindow = 4))
+        assertFalse(LiveViewModel.shouldRetryBehindLiveWindow(code, retriesInWindow = 5))
+        assertFalse(
+            LiveViewModel.shouldRetryBehindLiveWindow(
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                retriesInWindow = 0,
+            ),
+        )
+        // 窗口外的旧记录清掉：播稳超过 60 秒后偶尔一次落后重新数。
+        assertEquals(
+            listOf(50_000L, 59_000L),
+            LiveViewModel.pruneRetryWindow(listOf(0L, 50_000L, 59_000L), nowMs = 60_000L),
+        )
+        assertEquals(
+            emptyList<Long>(),
+            LiveViewModel.pruneRetryWindow(listOf(0L), nowMs = 60_000L),
+        )
     }
 }
