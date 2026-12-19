@@ -389,13 +389,11 @@ class UpdateDownloader @Inject constructor(
         // 主校验地址拿到哈希才走主下载；主校验失败直接走回落一对
         // （校验+下载），不再对已死的 dl 地址白等一轮下载重试。主下载
         // 失败（哈希已拿到）同样回落，期望哈希不变（同一包）。
-        // 第 96 轮：回落链 dl → ghfast 国内镜像 → GitHub 直连（dl 主源
-        // 服务端未迁仍 404、GitHub 直连家里慢）；校验地址与下载地址
-        // 同序逐个试，前一个失败才试下一个。
+        // 第 101 轮：回落链 dl → GitHub 直连（ghfast 镜像域名已死、
+        // dl 主源已修复）；校验地址与下载地址同序逐个试。
         // 超限（TooLarge）与取消不回落：换地址也一样大 / 是用户自己停的。
         val primaryExpected = fetchExpectedSha256(UpdateService.sha256Url(version))
         val expected = primaryExpected
-            ?: fetchExpectedSha256(UpdateService.mirrorSha256Url(version))
             ?: fetchExpectedSha256(UpdateService.githubSha256Url(version))
             ?: throw UpdateDownloadException(
                 UpdateError.VerifyFailed,
@@ -403,7 +401,6 @@ class UpdateDownloader @Inject constructor(
             )
         val downloadUrls = buildList {
             if (primaryExpected != null) add(UpdateService.downloadUrl(version))
-            add(UpdateService.mirrorDownloadUrl(version))
             add(UpdateService.githubDownloadUrl(version))
         }
         var lastFailure: UpdateDownloadException? = null

@@ -36,18 +36,9 @@ object UpdateService {
     fun githubSha256Url(version: String): String =
         "https://github.com/ciweihaha/OrionTV-native/releases/download/v$version/orionTV.$version.apk.sha256"
 
-    /**
-     * 第 96 轮：国内镜像回落——dl 主源服务端未迁仍 404（2026-12-16
-     * 实测），而 GitHub 直连从家里网络慢/打不开；ghfast.top 是已知的
-     * 国内快镜像（云电脑在用），回落顺序 dl → ghfast 镜像 → GitHub
-     * 直连。镜像只转发 Release 资产，下载后仍强制 SHA-256 校验，
-     * 镜像给错包会被校验拦下并继续回落直连。
-     */
-    fun mirrorDownloadUrl(version: String): String =
-        "https://ghfast.top/${githubDownloadUrl(version)}"
-
-    fun mirrorSha256Url(version: String): String =
-        "https://ghfast.top/${githubSha256Url(version)}"
+    // 第 101 轮：ghfast.top 镜像域名已死（2026-12-19 实测无响应），
+    // dl 主源已修复可达，回落链简化为 dl → GitHub 直连；留着死镜像
+    // 只会在主源失败时白等校验重试与下载重试、拖慢回落。
 
     /** 是否到了静默检查时间（上次检查距今 >= 12 小时；从未检查过返回 true）。 */
     fun shouldCheckNow(lastCheckTimeMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -63,7 +54,10 @@ object UpdateService {
         val trimmed = content.trimStart('\uFEFF').trim()
         if (trimmed.isEmpty()) return null
         val firstToken = trimmed.split(WHITESPACE_REGEX).firstOrNull().orEmpty()
-        return firstToken.ifEmpty { null }
+        // 第 101 轮：只接受 64 位十六进制。服务端出错页以 200 返回 HTML
+        // 时，旧实现把 "<!DOCTYPE" 之类当哈希，下完包校验必败且不再
+        // 回落其他校验地址；格式不对按拿不到哈希处理、走回落。
+        return firstToken.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' } }
     }
 
     /** 计算字节数组的 SHA-256（小写十六进制）。 */

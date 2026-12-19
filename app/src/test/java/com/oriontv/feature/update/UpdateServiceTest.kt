@@ -32,34 +32,25 @@ class UpdateServiceTest {
     }
 
     @Test
-    fun `mirror fallback urls wrap github release assets`() {
-        // 第 96 轮：ghfast 国内镜像回落，地址就是镜像前缀 + Release 资产。
-        assertEquals(
-            "https://ghfast.top/https://github.com/ciweihaha/OrionTV-native/releases/download/v2.0.39/orionTV.2.0.39.apk",
-            UpdateService.mirrorDownloadUrl("2.0.39"),
-        )
-        assertEquals(
-            "https://ghfast.top/https://github.com/ciweihaha/OrionTV-native/releases/download/v2.0.39/orionTV.2.0.39.apk.sha256",
-            UpdateService.mirrorSha256Url("2.0.39"),
-        )
-    }
-
-    @Test
     fun `sha256 file parses both formats`() {
         assertEquals(
-            "abc123",
-            UpdateService.parseSha256File("abc123  orionTV.2.0.0.apk"),
+            "a".repeat(64),
+            UpdateService.parseSha256File("${"a".repeat(64)}  orionTV.2.0.0.apk"),
         )
-        assertEquals("abc123", UpdateService.parseSha256File("abc123"))
-        assertEquals("abc123", UpdateService.parseSha256File("  abc123\n"))
+        assertEquals("a".repeat(64), UpdateService.parseSha256File("a".repeat(64)))
+        assertEquals("a".repeat(64), UpdateService.parseSha256File("  ${"a".repeat(64)}\n"))
         assertNull(UpdateService.parseSha256File(""))
         assertNull(UpdateService.parseSha256File("   "))
+        // 第 101 轮：出错页 HTML / 短串不是哈希，按拿不到处理走回落。
+        assertNull(UpdateService.parseSha256File("<!DOCTYPE html>"))
+        assertNull(UpdateService.parseSha256File("abc123"))
+        assertNull(UpdateService.parseSha256File("g".repeat(64)))
     }
 
     @Test
     fun `sha256 file strips BOM`() {
-        assertEquals("abc123", UpdateService.parseSha256File("\uFEFFabc123  orionTV.2.0.0.apk"))
-        assertEquals("abc123", UpdateService.parseSha256File("\uFEFFabc123"))
+        assertEquals("a".repeat(64), UpdateService.parseSha256File("\uFEFF${"a".repeat(64)}  orionTV.2.0.0.apk"))
+        assertEquals("a".repeat(64), UpdateService.parseSha256File("\uFEFF${"a".repeat(64)}"))
     }
 
     @Test

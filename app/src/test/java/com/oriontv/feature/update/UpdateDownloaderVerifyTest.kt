@@ -83,10 +83,10 @@ class UpdateDownloaderVerifyTest {
     }
 
     @Test
-    fun `download falls back to mirror when primary sha fails`() {
+    fun `download falls back to github when primary sha fails`() {
         // 第 93 轮：dl 主路校验地址 404（域名过期）时改走回落的
         // .sha256 + APK 一对，主路 APK 不再白等重试。
-        // 第 96 轮：回落先走 ghfast 国内镜像，镜像通就不碰 GitHub 直连。
+        // 第 101 轮：ghfast 镜像已死移除，回落直走 GitHub。
         val dir = Files.createTempDirectory("oriontv-verify-github-test").toFile()
         try {
             val expected = UpdateService.sha256Hex(apkBytes)
@@ -121,19 +121,19 @@ class UpdateDownloaderVerifyTest {
             val result = runBlocking { downloader.downloadAndVerify("2.0.0", dest) }
             assertEquals(dest, result)
             assertTrue(dest.readBytes().contentEquals(apkBytes))
-            // 主路只碰了校验地址一次，校验+下载全走 ghfast 镜像。
+            // 主路只碰了校验地址一次，校验+下载全走 GitHub 直连。
             assertEquals(1, seenHosts.count { it == "dl.ciweihaha.dpdns.org" })
-            assertTrue(seenHosts.count { it == "ghfast.top" } >= 2)
-            assertEquals(0, seenHosts.count { it == "github.com" })
+            assertEquals(0, seenHosts.count { it == "ghfast.top" })
+            assertTrue(seenHosts.count { it == "github.com" } >= 2)
         } finally {
             dir.deleteRecursively()
         }
     }
 
     @Test
-    fun `download falls back to github when primary and mirror fail`() {
-        // 第 96 轮：dl 与 ghfast 镜像全 404（校验+下载都挂）时，
-        // 最后回落 GitHub 直连的 .sha256 + APK。
+    fun `download falls back to github when primary sha is garbage`() {
+        // 第 101 轮：dl 校验地址 200 返回出错页 HTML 时，格式校验
+        // 判为拿不到哈希，回落 GitHub 直连的 .sha256 + APK。
         val dir = Files.createTempDirectory("oriontv-verify-mirror-github-test").toFile()
         try {
             val expected = UpdateService.sha256Hex(apkBytes)
@@ -142,11 +142,10 @@ class UpdateDownloaderVerifyTest {
                 val request = chain.request()
                 seenHosts += request.url.host
                 when {
-                    request.url.host == "dl.ciweihaha.dpdns.org" ||
-                        request.url.host == "ghfast.top" ->
+                    request.url.host == "dl.ciweihaha.dpdns.org" ->
                         Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                            .code(404).message("test")
-                            .body("".toResponseBody(null)).build()
+                            .code(200).message("OK")
+                            .body("<!DOCTYPE html><html>error</html>".toResponseBody("text/html".toMediaTypeOrNull())).build()
                     request.url.toString().contains(".sha256") ->
                         Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                             .code(200).message("OK")
@@ -165,7 +164,7 @@ class UpdateDownloaderVerifyTest {
             assertEquals(dest, result)
             assertTrue(dest.readBytes().contentEquals(apkBytes))
             assertEquals(1, seenHosts.count { it == "dl.ciweihaha.dpdns.org" })
-            assertTrue(seenHosts.count { it == "ghfast.top" } >= 2)
+            assertEquals(0, seenHosts.count { it == "ghfast.top" })
             assertTrue(seenHosts.count { it == "github.com" } >= 2)
         } finally {
             dir.deleteRecursively()
