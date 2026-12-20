@@ -16,7 +16,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -44,10 +43,11 @@ class DetailRepository @Inject constructor(
      * 缓存顶上去。播放页按标题重搜、聚合侧偶发掉标题时，刚在详情页/上一集
      * 搜到过的片不再直接报“没有找到相关内容”。TTL 见
      * [DetailSearchLogic.AGG_DETAIL_CACHE_TTL_MS]。
+     * 第 102 轮：改有上限 LRU（见 [AggDetailCache]）——旧实现无上限
+     * ConcurrentHashMap、过期条目永不清理，单例仓库在电视上长驻时每看一部
+     * 新片就永久多留一份带全部集数地址的结果列表，内存只涨不落。
      */
-    private data class CachedAggDetail(val results: List<SearchResult>, val savedAtMs: Long)
-
-    private val aggDetailCache = ConcurrentHashMap<String, CachedAggDetail>()
+    private val aggDetailCache = AggDetailCache()
 
     /**
      * 详情搜索。首选源结果先通过 [onUpdate] 发出（allLoaded=false），
@@ -166,18 +166,12 @@ class DetailRepository @Inject constructor(
             null
         }
         if (!results.isNullOrEmpty()) {
-            aggDetailCache[cacheKey] =
-                CachedAggDetail(results, System.currentTimeMillis())
+            aggDetailCache.put(cacheKey, results, System.currentTimeMillis())
             // agg 只有这一组源，没有更多源可合并，allLoaded 直接为真。
             onUpdate(results, true)
             return
         }
-        val cached = aggDetailCache[cacheKey]
-        val fallback = DetailSearchLogic.selectAggDetailFallback(
-            cached?.results,
-            cached?.savedAtMs ?: 0L,
-            System.currentTimeMillis(),
-        )
+        val fallback = aggDetailCache.fallback(cacheKey, System.currentTimeMillis())
         if (fallback != null) {
             onUpdate(fallback, true)
             return
@@ -201,14 +195,26 @@ class DetailRepository @Inject constructor(
      * 任一腿网络失败不拦另一腿；只有两腿都失败才抛错（调用方据此区分
      * “网络错”与“没有找到相关内容”）。
      */
-    private suspend fun tryAggregationDetailFallback(q: String, id: String?): List<SearchResult> =
-        try {
+    private suspend fun tryAggregationDetailFallback(q: String, id: String?): List<SearchResult> {
+        // 第 102 轮：这条路（已配服务器/内置登录时的默认路径）此前既不写
+        // 也不读 agg 详情缓存，第 72 轮的失败兜底只在未配服务器时才生效——
+        // 默认配置下聚合偶发掉标题/网络抖动仍直接报“没有找到相关内容”。
+        // 现在与 searchDetailViaAgg 同口径：成功写缓存，空/失败用未过期
+        // 缓存顶上（缓存里只存 fetchAggDetailResults 返回的可播结果）。
+        val cacheKey = DetailSearchLogic.aggDetailCacheKey(q, id)
+        val results = try {
             fetchAggDetailResults(q, id)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             emptyList()
         }
+        if (results.isNotEmpty()) {
+            aggDetailCache.put(cacheKey, results, System.currentTimeMillis())
+            return results
+        }
+        return aggDetailCache.fallback(cacheKey, System.currentTimeMillis()) ?: emptyList()
+    }
 
     /**
      * 聚合详情拉取（两腿：vod-api → agg，见 [tryAggregationDetailFallback]）：
@@ -396,6 +402,53 @@ class DetailRepository @Inject constructor(
         // 合并：首选源结果在前，其余源按全量搜索顺序补；按源去重，
         // 同源多条时优先留可播的（v2.0.18：0 集首选结果不能挡掉同源可播结果）。
         return@coroutineScope DetailSearchLogic.dedupeBySourcePreferPlayable(preferredResults + exact)
+    }
+}
+
+/**
+ * agg 详情失败兜底缓存（第 102 轮）：真 LRU + 条数上限 + 过期清理，
+ * 口径同 SearchCache/HomeCache。只做失败兜底、不做优先命中（见
+ * [DetailRepository] 类头注释）；时间由调用方注入，便于单测。
+ * 旧实现是无上限 ConcurrentHashMap：TTL 只决定“能不能用”，过期条目
+ * 永不删除，单例长驻时内存只涨不落。
+ */
+class AggDetailCache(
+    private val maxEntries: Int = MAX_ENTRIES,
+    private val ttlMs: Long = DetailSearchLogic.AGG_DETAIL_CACHE_TTL_MS,
+) {
+    private data class Entry(val results: List<SearchResult>, val savedAtMs: Long)
+
+    // accessOrder=true：put 与兜底命中都算访问，最久未用的先淘汰。
+    private val cache = object : LinkedHashMap<String, Entry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>): Boolean =
+            size > maxEntries
+    }
+
+    /** 存一份可播结果；空结果不存。写入时顺手清掉全部过期条目。 */
+    @Synchronized
+    fun put(key: String, results: List<SearchResult>, nowMs: Long) {
+        if (results.isEmpty()) return
+        cache.entries.removeAll { nowMs - it.value.savedAtMs > ttlMs }
+        cache[key] = Entry(results, nowMs)
+    }
+
+    /** 未过期才返回缓存结果；过期条目当场删掉，不再残留。 */
+    @Synchronized
+    fun fallback(key: String, nowMs: Long): List<SearchResult>? {
+        val entry = cache[key] ?: return null
+        if (entry.results.isEmpty() || nowMs - entry.savedAtMs > ttlMs) {
+            cache.remove(key)
+            return null
+        }
+        return entry.results
+    }
+
+    @Synchronized
+    fun size(): Int = cache.size
+
+    companion object {
+        /** 最多留 30 部片的兜底结果（每份含全部集数地址，不宜多留）。 */
+        const val MAX_ENTRIES = 30
     }
 }
 

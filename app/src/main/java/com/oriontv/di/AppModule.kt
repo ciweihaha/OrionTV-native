@@ -192,14 +192,20 @@ class InMemoryCookieJar : CookieJar {
         val kept = (cookies + store[url.host].orEmpty())
             .filter { it.expiresAt > now }
             .distinctBy { Triple(it.name, it.path, it.domain) }
-        store[url.host] = kept.toMutableList()
+        if (kept.isEmpty()) store.remove(url.host) else store[url.host] = kept.toMutableList()
+        // 第 102 轮：清掉被过期/同键替换掏空的桶——旧实现只清桶内条目、
+        // 空桶的 host 键永久残留，loadForRequest 每次全表扫描都白扫
+        // 越来越多的空桶（共享 client 连的聚合/直播/字幕主机都进这张表）。
+        store.entries.removeAll { it.value.isEmpty() }
     }
 
     @Synchronized
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val now = System.currentTimeMillis()
         // D6-P2-6：读时顺手清掉全表过期条目（过期 cookie 不再永久残留）。
+        // 第 102 轮：掏空的桶连 host 键一起删（同 saveFromResponse）。
         store.values.forEach { bucket -> bucket.removeAll { it.expiresAt <= now } }
+        store.entries.removeAll { it.value.isEmpty() }
         // 按 Cookie 自身的 path/domain 过滤（matches 含子域规则），不只按 host 取；
         // 全表扫描：服务端以父域下发的 cookie，在子域请求时也能带上。
         // 同一 cookie 只发一遍：全表去重（name+path+domain），新值优先。

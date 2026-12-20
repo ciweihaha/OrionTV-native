@@ -310,4 +310,44 @@ class DetailSearchLogicTest {
         assertNull(DetailSearchLogic.selectAggDetailFallback(emptyList(), now, now))
         assertNull(DetailSearchLogic.selectAggDetailFallback(null, now, now))
     }
+
+    // 第 102 轮：AggDetailCache 有上限 LRU + 过期清理（旧实现无上限、
+    // 过期条目永不删除，单例长驻内存只涨不落）。
+    @Test
+    fun `agg detail cache evicts least recently used beyond cap`() {
+        val cache = AggDetailCache(maxEntries = 3, ttlMs = 60_000L)
+        val now = 1_000_000L
+        cache.put("a", listOf(result("a")), now)
+        cache.put("b", listOf(result("b")), now)
+        cache.put("c", listOf(result("c")), now)
+        // 兜底命中算访问：a 变最新，淘汰顺序 b 先走。
+        assertEquals(1, cache.fallback("a", now)?.size)
+        cache.put("d", listOf(result("d")), now)
+        assertEquals(3, cache.size())
+        assertNull(cache.fallback("b", now))
+        assertEquals(1, cache.fallback("a", now)?.size)
+        assertEquals(1, cache.fallback("d", now)?.size)
+    }
+
+    @Test
+    fun `agg detail cache purges expired entries on put and fallback`() {
+        val cache = AggDetailCache(maxEntries = 10, ttlMs = 60_000L)
+        val now = 1_000_000L
+        cache.put("old", listOf(result("old")), now)
+        cache.put("fresh", listOf(result("fresh")), now + 60_001L)
+        // put 时顺手清过期：old 已不在表里。
+        assertEquals(1, cache.size())
+        assertNull(cache.fallback("old", now + 60_001L))
+        // fallback 命中过期条目当场删除，不残留。
+        assertNull(cache.fallback("fresh", now + 120_002L))
+        assertEquals(0, cache.size())
+    }
+
+    @Test
+    fun `agg detail cache does not store empty results`() {
+        val cache = AggDetailCache(maxEntries = 10, ttlMs = 60_000L)
+        cache.put("a", emptyList(), 1_000_000L)
+        assertEquals(0, cache.size())
+        assertNull(cache.fallback("a", 1_000_000L))
+    }
 }
