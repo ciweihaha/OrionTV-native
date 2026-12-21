@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
@@ -123,6 +122,49 @@ internal fun applyToggleVerification(
  * 双存储模式（plan §4.3）：server-config 的 StorageType 为 "redis" 且配了
  * API 地址时走服务端接口，否则走本地 Room。记录键格式 `${source}+${id}`。
  */
+/**
+ * 上次已知收藏态缓存（第 103 轮）：真 LRU + 条数上限，口径同
+ * AggDetailCache/SearchCache。旧实现是无上限 ConcurrentHashMap：每查
+ * 一部片的收藏态就永久留一条，单例仓库在电视上长驻时只涨不落（只存
+ * Boolean、增长慢，但无上限）。上限与本地收藏表裁剪口径一致（200）。
+ */
+class LastKnownFavoritesCache(private val maxEntries: Int = MAX_ENTRIES) {
+    // accessOrder=true：put 与失败兜底命中都算访问，最久未用的先淘汰。
+    private val cache = object : LinkedHashMap<String, Boolean>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>): Boolean =
+            size > maxEntries
+    }
+
+    @Synchronized
+    fun put(key: String, favorite: Boolean) {
+        cache[key] = favorite
+    }
+
+    /** 上次已知态；从未查过（或已被淘汰）返回 null，调用方按 UNKNOWN 处理。 */
+    @Synchronized
+    fun get(key: String): Boolean? = cache[key]
+
+    /**
+     * 整表同步（第 103 轮）：服务端收藏整表拉取成功时调用——表内键记
+     * true；此前已知、现不在表内的键记 false（已在别端取消收藏，失败
+     * 兜底不得再报旧的 true）。仍受上限约束，超限淘汰最久未用的。
+     */
+    @Synchronized
+    fun replaceAll(favoriteKeys: Set<String>) {
+        for (key in cache.keys.toList()) {
+            if (key !in favoriteKeys) cache[key] = false
+        }
+        for (key in favoriteKeys) cache[key] = true
+    }
+
+    @Synchronized
+    fun size(): Int = cache.size
+
+    companion object {
+        const val MAX_ENTRIES = 200
+    }
+}
+
 @Singleton
 class FavoritesRepository @Inject constructor(
     private val db: AppDatabase,
@@ -138,7 +180,7 @@ class FavoritesRepository @Inject constructor(
     val loadFailed: StateFlow<Boolean> = _loadFailed.asStateFlow()
 
     /** B4-P2-19：上次已知的收藏态——服务端网络失败时返回它，不误显示“未收藏”。 */
-    private val lastKnownFavorites = ConcurrentHashMap<String, Boolean>()
+    private val lastKnownFavorites = LastKnownFavoritesCache()
 
     /** 全部收藏（最新在前），附带记录键（导航到详情页要 source+id）。 */
     suspend fun getAllWithKeys(): List<Pair<String, Favorite>> {
@@ -148,6 +190,9 @@ class FavoritesRepository @Inject constructor(
             val favorites = try {
                 moonTvApi.getFavorites(baseUrl).also {
                     lastGoodFavorites = it
+                    // 第 103 轮：整表拉取成功即同步收藏态缓存——旧实现只在
+                    // 单条查询/toggle 时写，逛过收藏页后断网进详情仍 UNKNOWN。
+                    lastKnownFavorites.replaceAll(it.keys)
                     _loadFailed.value = false
                 }
             } catch (e: CancellationException) {
@@ -189,13 +234,13 @@ class FavoritesRepository @Inject constructor(
             // 从未查过才返回 UNKNOWN（见 decideFavoriteState）。
             return try {
                 val favorite = moonTvApi.getFavorites(baseUrl, key).isNotEmpty().also {
-                    lastKnownFavorites[key] = it
+                    lastKnownFavorites.put(key, it)
                 }
                 if (favorite) FavoriteState.FAVORITE else FavoriteState.NOT_FAVORITE
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                decideFavoriteState(lastKnownFavorites[key])
+                decideFavoriteState(lastKnownFavorites.get(key))
             }
         }
         return if (db.favoriteDao().getByKey(key) != null) {
@@ -216,7 +261,7 @@ class FavoritesRepository @Inject constructor(
         if (serverStorage.useServer) {
             val baseUrl = serverStorage.baseUrl
             return moonTvApi.getFavorites(baseUrl, key).isNotEmpty().also {
-                lastKnownFavorites[key] = it
+                lastKnownFavorites.put(key, it)
             }
         }
         return db.favoriteDao().getByKey(key) != null
@@ -239,7 +284,7 @@ class FavoritesRepository @Inject constructor(
                 addFavorite = { moonTvApi.addFavorite(baseUrl, key, favorite) },
                 deleteFavorite = { moonTvApi.deleteFavorite(baseUrl, key) },
             )
-            lastKnownFavorites[key] = nowFavorite
+            lastKnownFavorites.put(key, nowFavorite)
             // D-P2-13：写后校验——同 key 再 GET 一次核对最终态（每次服务端
             // toggle 多一次 GET 往返）；校验 GET 本身失败不推翻已成功的写。
             val verified: Boolean? = try {
@@ -251,7 +296,7 @@ class FavoritesRepository @Inject constructor(
                 null
             }
             applyToggleVerification(nowFavorite, verified) { verifiedState ->
-                lastKnownFavorites[key] = verifiedState
+                lastKnownFavorites.put(key, verifiedState)
                 // D9-P2-1：校验发现服务端实态与预期不一致时，先按实态同步
                 // lastGood——否则抛错后一次读失败回落旧表，已删的收藏会复活。
                 lastGoodFavorites = patchLastGoodEntry(lastGoodFavorites, key, favorite, verifiedState)

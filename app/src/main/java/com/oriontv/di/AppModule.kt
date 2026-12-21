@@ -23,7 +23,6 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Singleton
 
 /** 应用级协程作用域（D-P2-7/D-P1-6）：后台刷新 server-config、RN 首启迁移等不阻塞 UI 的一次性任务；随进程存活，不取消。 */
@@ -166,9 +165,25 @@ object AppModule {
         com.oriontv.feature.update.UpdateDownloader(client, Dispatchers.IO)
 }
 
-/** 进程内 CookieJar：按 host 存 cookie，过期自动丢弃。 */
-class InMemoryCookieJar : CookieJar {
-    private val store = ConcurrentHashMap<String, MutableList<Cookie>>()
+/**
+ * 进程内 CookieJar：按 host 存 cookie，过期自动丢弃。
+ * 第 103 轮：主机桶数封顶（真 LRU）——会话 cookie 的 expiresAt 是
+ * Long.MAX_VALUE、永不过期，共享 client 连过的每个下发 cookie 的
+ * 主机（聚合/直播/字幕 CDN 等）都永久留一个桶，loadForRequest 每次
+ * 全表扫描的成本只涨不落。保存与“命中下发”都算访问：登录态桶每次
+ * 请求 MoonTV 都被命中刷新，不会被 CDN 桶挤掉；单桶条数同样封顶。
+ */
+class InMemoryCookieJar(
+    private val maxHosts: Int = MAX_HOSTS,
+    private val maxCookiesPerHost: Int = MAX_COOKIES_PER_HOST,
+) : CookieJar {
+    // accessOrder=true + removeEldestEntry：超上限淘汰最久未用的主机桶。
+    // 全部读写都在 @Synchronized 方法内，不再需要 ConcurrentHashMap。
+    private val store = object : LinkedHashMap<String, MutableList<Cookie>>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, MutableList<Cookie>>,
+        ): Boolean = size > maxHosts
+    }
 
     // D-P2-6：读-改-写复合操作加锁（ConcurrentHashMap 只保证单步原子，
     // 两路并发响应会丢一批 cookie）；去重按 name+domain+path，
@@ -189,9 +204,11 @@ class InMemoryCookieJar : CookieJar {
         //（之前旧在前，服务端轮换 cookie 后这里一直留旧值，P1-6）。
         // B4-P2-6：去重键加 path/domain——同名不同 path 的 cookie 是两个
         // cookie，不能互相覆盖；读-改-写加 @Synchronized 防并发丢 cookie。
+        // 新 cookie 在前，封顶时截尾即丢最旧的（第 103 轮单桶上限）。
         val kept = (cookies + store[url.host].orEmpty())
             .filter { it.expiresAt > now }
             .distinctBy { Triple(it.name, it.path, it.domain) }
+            .take(maxCookiesPerHost)
         if (kept.isEmpty()) store.remove(url.host) else store[url.host] = kept.toMutableList()
         // 第 102 轮：清掉被过期/同键替换掏空的桶——旧实现只清桶内条目、
         // 空桶的 host 键永久残留，loadForRequest 每次全表扫描都白扫
@@ -209,14 +226,34 @@ class InMemoryCookieJar : CookieJar {
         // 按 Cookie 自身的 path/domain 过滤（matches 含子域规则），不只按 host 取；
         // 全表扫描：服务端以父域下发的 cookie，在子域请求时也能带上。
         // 同一 cookie 只发一遍：全表去重（name+path+domain），新值优先。
-        return store.values.flatten()
+        // 第 103 轮：命中下发的桶算一次访问（LRU 刷新）——先收集命中的
+        // host 再逐个 get 触发 accessOrder 移动，迭代中不改表结构；
+        // 登录态桶因此不会被一次性 CDN 桶挤出上限。
+        val matchedHosts = store.entries
+            .filter { (_, bucket) -> bucket.any { it.expiresAt > now && it.matches(url) } }
+            .map { it.key }
+        val matched = store.values.flatten()
             .filter { it.expiresAt > now && it.matches(url) }
             .distinctBy { Triple(it.name, it.path, it.domain) }
+        matchedHosts.forEach { store[it] }
+        return matched
     }
 
     /** 退出登录时清掉全部会话 cookie（只清标记位等于没退，P0-4）。 */
     @Synchronized
     fun clear() {
         store.clear()
+    }
+
+    /** 当前主机桶数（第 103 轮上限淘汰单测用）。 */
+    @Synchronized
+    fun hostCount(): Int = store.size
+
+    companion object {
+        /** 最多留 64 个主机桶（登录态 + 常用源站绰绰有余）。 */
+        const val MAX_HOSTS = 64
+
+        /** 单主机最多留 64 条 cookie（新值优先，超限丢最旧）。 */
+        const val MAX_COOKIES_PER_HOST = 64
     }
 }

@@ -120,4 +120,33 @@ class InMemoryCookieJarTest {
         assertEquals(1, loaded.size)
         assertEquals("v", loaded.first().value)
     }
+
+    @Test
+    fun `host buckets are capped and matched bucket survives eviction`() {
+        // 第 103 轮：会话 cookie 永不过期，主机桶必须封顶；命中下发的
+        // 桶算访问，登录态桶不会被一次性 CDN 桶挤掉。
+        val jar = InMemoryCookieJar(maxHosts = 3)
+        jar.saveFromResponse("https://auth.example.com/".toHttpUrl(), listOf(cookie("s", "auth", "auth.example.com")))
+        jar.saveFromResponse("https://cdn1.example.net/".toHttpUrl(), listOf(cookie("s", "1", "cdn1.example.net")))
+        jar.saveFromResponse("https://cdn2.example.net/".toHttpUrl(), listOf(cookie("s", "2", "cdn2.example.net")))
+        // 命中 auth 桶刷新其 LRU 位置，随后新桶挤掉最久未用的 cdn1。
+        assertEquals(1, jar.loadForRequest("https://auth.example.com/".toHttpUrl()).size)
+        jar.saveFromResponse("https://cdn3.example.net/".toHttpUrl(), listOf(cookie("s", "3", "cdn3.example.net")))
+        assertEquals(3, jar.hostCount())
+        assertEquals(1, jar.loadForRequest("https://auth.example.com/".toHttpUrl()).size)
+        assertEquals(0, jar.loadForRequest("https://cdn1.example.net/".toHttpUrl()).size)
+        assertEquals(1, jar.loadForRequest("https://cdn3.example.net/".toHttpUrl()).size)
+    }
+
+    @Test
+    fun `cookies per host are capped keeping newest`() {
+        val jar = InMemoryCookieJar(maxCookiesPerHost = 2)
+        val url = "https://example.com/".toHttpUrl()
+        jar.saveFromResponse(url, listOf(cookie("a", "1", path = "/a")))
+        jar.saveFromResponse(url, listOf(cookie("b", "2", path = "/b")))
+        jar.saveFromResponse(url, listOf(cookie("c", "3", path = "/c")))
+        assertEquals(0, jar.loadForRequest("https://example.com/a".toHttpUrl()).size)
+        assertEquals(1, jar.loadForRequest("https://example.com/b".toHttpUrl()).size)
+        assertEquals(1, jar.loadForRequest("https://example.com/c".toHttpUrl()).size)
+    }
 }
