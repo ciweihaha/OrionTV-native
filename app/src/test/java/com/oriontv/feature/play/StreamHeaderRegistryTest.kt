@@ -45,6 +45,59 @@ class StreamHeaderRegistryTest {
     }
 
     @Test
+    fun `re-registering refreshes recency so active origin survives eviction`() {
+        // 第 104 轮：旧实现是 FIFO——重登记已有源站不刷新顺序，正在看的台
+        // 只要登记得早，之后凑满 64 个源站就被淘汰，分片请求头丢失被 CDN 拦。
+        val registry = StreamHeaderRegistry(maxEntries = 2)
+        registry.register("http://a.example.com/x.m3u8", mapOf("User-Agent" to "A"))
+        registry.register("http://b.example.com/x.m3u8", mapOf("User-Agent" to "B"))
+        registry.register("http://a.example.com/y.m3u8", mapOf("User-Agent" to "A2"))
+        registry.register("http://c.example.com/x.m3u8", mapOf("User-Agent" to "C"))
+        assertEquals(
+            mapOf("User-Agent" to "A2"),
+            registry.headersFor("http://a.example.com/seg.ts"),
+        )
+        assertTrue(registry.headersFor("http://b.example.com/seg.ts").isEmpty())
+    }
+
+    @Test
+    fun `header hit refreshes recency so playing origin survives eviction`() {
+        // 第 104 轮：分片请求命中也算访问——长播的台不该被后来登记的源站挤掉。
+        val registry = StreamHeaderRegistry(maxEntries = 2)
+        registry.register("http://a.example.com/x.m3u8", mapOf("User-Agent" to "A"))
+        registry.register("http://b.example.com/x.m3u8", mapOf("User-Agent" to "B"))
+        registry.headersFor("http://a.example.com/seg.ts")
+        registry.register("http://c.example.com/x.m3u8", mapOf("User-Agent" to "C"))
+        assertEquals(
+            mapOf("User-Agent" to "A"),
+            registry.headersFor("http://a.example.com/seg.ts"),
+        )
+        assertTrue(registry.headersFor("http://b.example.com/seg.ts").isEmpty())
+    }
+
+    @Test
+    fun `origin key normalizes default port and trailing dot`() {
+        // 第 104 轮：播放列表带显式默认端口/尾点、分片不带时是同一源站，
+        // 旧实现键不同导致分片匹配不上请求头。
+        assertEquals(
+            StreamHeaderRegistry.originKey("http://cdn.example.com/a.m3u8"),
+            StreamHeaderRegistry.originKey("http://cdn.example.com:80/a.m3u8"),
+        )
+        assertEquals(
+            StreamHeaderRegistry.originKey("https://cdn.example.com/a.m3u8"),
+            StreamHeaderRegistry.originKey("https://cdn.example.com.:443/a.m3u8"),
+        )
+        assertEquals(
+            "http://[::1]",
+            StreamHeaderRegistry.originKey("http://[::1]:80/a.m3u8"),
+        )
+        assertEquals(
+            "http://cdn.example.com:8080",
+            StreamHeaderRegistry.originKey("http://cdn.example.com.:8080/a.m3u8"),
+        )
+    }
+
+    @Test
     fun `origin key normalizes and rejects non-http`() {
         assertEquals(
             "http://cdn.example.com:8080",

@@ -502,7 +502,9 @@ class MoonTvApi @Inject constructor(
     ): String {
         // B4-P2-1：按超时分档缓存 client——每次 newBuilder().build() 都会新建
         // 连接池与线程池；超时档位有限（默认 15s / 搜索 60s / 版本检查 20s），缓存复用。
-        val client = clientsByTimeout.getOrPut(timeoutSeconds) {
+        // 第 104 轮：computeIfAbsent 原子创建——Kotlin getOrPut 在
+        // ConcurrentHashMap 上是 get 后 put 两步，并发首调会重复建 client。
+        val client = clientsByTimeout.computeIfAbsent(timeoutSeconds) {
             okHttpClient.newBuilder()
                 .connectTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)

@@ -19,7 +19,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.oriontv.core.util.AppLog
-import java.util.concurrent.ConcurrentHashMap
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -49,8 +48,17 @@ class PlaybackGeneration {
  * 的覆盖先登记的（真实源同源站头一致，无影响）。条数封顶防无限涨。
  */
 class StreamHeaderRegistry(private val maxEntries: Int = MAX_ENTRIES) {
-    private val byOrigin = ConcurrentHashMap<String, Map<String, String>>()
-    private val order = ArrayDeque<String>()
+    // 第 104 轮：改真 LRU（accessOrder）——旧实现是 FIFO 队列，重登记已有
+    // 源站、或分片请求命中都不刷新顺序，正在播的台只要登记得早，之后凑满
+    // 64 个源站就被淘汰，请求头丢失被 CDN 拦。全部读写都在 @Synchronized
+    // 方法内，不再需要 ConcurrentHashMap（与 InMemoryCookieJar 同款）。
+    private val byOrigin = object : LinkedHashMap<String, Map<String, String>>(
+        16, 0.75f, true,
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Map<String, String>>?,
+        ): Boolean = size > maxEntries
+    }
 
     /** 登记 [url] 所在源站的请求头；头为空 = 清掉该源站的登记。 */
     @Synchronized
@@ -58,20 +66,17 @@ class StreamHeaderRegistry(private val maxEntries: Int = MAX_ENTRIES) {
         val origin = originKey(url) ?: return
         if (headers.isEmpty()) {
             byOrigin.remove(origin)
-            order.remove(origin)
             return
         }
-        if (byOrigin.put(origin, headers) == null) {
-            order.addLast(origin)
-            while (order.size > maxEntries) {
-                byOrigin.remove(order.removeFirst())
-            }
-        }
+        // accessOrder 下 put 已有键也算访问，自动刷新到最新。
+        byOrigin[origin] = headers
     }
 
     /** [requestUrl]（manifest / 分片 / 字幕等实际请求地址）应带的请求头。 */
+    @Synchronized
     fun headersFor(requestUrl: String): Map<String, String> {
         val origin = originKey(requestUrl) ?: return emptyMap()
+        // get 命中算访问：长播的台不被后来登记的源站挤掉。
         return byOrigin[origin].orEmpty()
     }
 
@@ -79,8 +84,11 @@ class StreamHeaderRegistry(private val maxEntries: Int = MAX_ENTRIES) {
         const val MAX_ENTRIES = 64
 
         /**
-         * 取 URL 的 origin 键（scheme 与 host 小写、显式端口保留）；
+         * 取 URL 的 origin 键（scheme 与 host 小写、非默认显式端口保留）；
          * 不是 http(s) 或解析不出 host 时返回 null。纯函数，可单测。
+         * 第 104 轮：默认端口（http:80/https:443）与 host 尾点归一掉——
+         * 播放列表带显式默认端口、分片不带（或反过来）时是同一源站，
+         * 旧实现键不同导致分片匹配不上请求头。
          */
         fun originKey(url: String): String? {
             val schemeEnd = url.indexOf("://")
@@ -90,8 +98,38 @@ class StreamHeaderRegistry(private val maxEntries: Int = MAX_ENTRIES) {
             val rest = url.substring(schemeEnd + 3)
             val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }
                 .substringAfterLast('@')
+                .lowercase()
             if (authority.isEmpty()) return null
-            return "$scheme://${authority.lowercase()}"
+            // 拆 host 与端口（IPv6 字面量带方括号，端口在 ] 之后）。
+            val host: String
+            val port: String?
+            if (authority.startsWith("[")) {
+                val close = authority.indexOf(']')
+                if (close < 0) return null
+                host = authority.substring(0, close + 1)
+                val tail = authority.substring(close + 1)
+                port = if (tail.startsWith(":")) tail.substring(1) else null
+                if (tail.isNotEmpty() && port == null) return null
+            } else {
+                val colon = authority.lastIndexOf(':')
+                if (colon >= 0) {
+                    host = authority.substring(0, colon)
+                    port = authority.substring(colon + 1)
+                } else {
+                    host = authority
+                    port = null
+                }
+            }
+            if (host.isEmpty()) return null
+            if (port != null && (port.isEmpty() || port.any { !it.isDigit() })) return null
+            val normalizedHost = host.removeSuffix(".")
+            if (normalizedHost.isEmpty()) return null
+            val defaultPort = if (scheme == "http") "80" else "443"
+            return if (port == null || port == defaultPort) {
+                "$scheme://$normalizedHost"
+            } else {
+                "$scheme://$normalizedHost:$port"
+            }
         }
     }
 }
