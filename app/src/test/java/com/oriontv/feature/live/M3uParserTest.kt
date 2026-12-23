@@ -357,4 +357,38 @@ class M3uParserTest {
             channels[0].headersFor("http://a.example.com/1.m3u8"),
         )
     }
+
+    @Test
+    fun `channel name cannot inject or overwrite extinf attributes`() {
+        // 第105轮：属性只认台名逗号之前——台名里写 tvg-logo="..." 原来会
+        // 覆盖真台标/分组，脏源可借台名串改频道元数据。
+        val content = """
+            #EXTM3U
+            #EXTINF:-1 tvg-logo="http://img.example.com/real.png" group-title="Real",News tvg-logo="http://evil.example.com/x.png" group-title="Fake"
+            http://cdn.example.com/a.m3u8
+        """.trimIndent()
+        val channels = M3uParser.parse(content)
+        assertEquals(1, channels.size)
+        assertEquals("http://img.example.com/real.png", channels[0].logo)
+        assertEquals("Real", channels[0].group)
+    }
+
+    @Test
+    fun `pipe header percent decoding preserves plus sign`() {
+        // 第105轮：管道头是百分号编码不是表单编码，URLDecoder 会把
+        // UA/Referer 里的 + 误解成空格，CDN 按头校验时对不上。
+        val content = """
+            #EXTM3U
+            #EXTINF:-1,ChannelA
+            http://cdn.example.com/a.m3u8|User-Agent=My+TV%20Box&Referer=https://example.com/a+b
+        """.trimIndent()
+        val channels = M3uParser.parse(content)
+        assertEquals(
+            mapOf(
+                "User-Agent" to "My+TV Box",
+                "Referer" to "https://example.com/a+b",
+            ),
+            channels[0].headersAt(0),
+        )
+    }
 }

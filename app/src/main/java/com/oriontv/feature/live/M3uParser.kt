@@ -198,10 +198,25 @@ object M3uParser {
      */
     private val ATTR_REGEX = Regex("""([\w-]+)="([^"]*)"""")
 
-    /** 取 key="value" 形式的属性；属性名不区分大小写（key 归一化成小写）。 */
+    /**
+     * 取 key="value" 形式的属性；属性名不区分大小写（key 归一化成小写）。
+     * 第 105 轮：只扫台名逗号之前的部分——原来整行扫描，台名里写
+     * tvg-logo="..." 会覆盖真台标/分组，脏源可借台名串改频道元数据。
+     */
     internal fun extractAttrs(extinf: String): Map<String, String> {
         val result = mutableMapOf<String, String>()
-        for (match in ATTR_REGEX.findAll(extinf)) {
+        var inQuotes = false
+        var attrEnd = extinf.length
+        for (idx in extinf.indices) {
+            when (extinf[idx]) {
+                '"' -> inQuotes = !inQuotes
+                ',' -> if (!inQuotes) {
+                    attrEnd = idx
+                    break
+                }
+            }
+        }
+        for (match in ATTR_REGEX.findAll(extinf.substring(0, attrEnd))) {
             result[match.groupValues[1].lowercase()] = match.groupValues[2]
         }
         return result
@@ -263,11 +278,30 @@ object M3uParser {
         return rawUrl.substring(0, pipe) to headers
     }
 
-    /** 管道头值常 URL 编码（`%20` 等）；解码失败原样用，不丢头。 */
-    private fun decodeHeaderValue(value: String): String =
-        runCatching {
-            java.net.URLDecoder.decode(value, Charsets.UTF_8.name())
-        }.getOrDefault(value)
+    /**
+     * 管道头值常百分号编码（`%20` 等）；只解 %XX、不动 `+`——第 105 轮：
+     * 原来用 URLDecoder（表单编码），UA/Referer 里的 + 被误解成空格，
+     * CDN 按头校验时对不上。非法 % 序列原样保留，不丢头。
+     */
+    private fun decodeHeaderValue(value: String): String {
+        if (!value.contains('%')) return value
+        val bytes = java.io.ByteArrayOutputStream(value.length)
+        var i = 0
+        while (i < value.length) {
+            val c = value[i]
+            if (c == '%' && i + 2 < value.length) {
+                val hex = value.substring(i + 1, i + 3).toIntOrNull(16)
+                if (hex != null) {
+                    bytes.write(hex)
+                    i += 3
+                    continue
+                }
+            }
+            bytes.write(c.toString().toByteArray(Charsets.UTF_8))
+            i++
+        }
+        return String(bytes.toByteArray(), Charsets.UTF_8)
+    }
 
     /** 把平行头列表补齐到 [size] 长（缺位补空 map），保与 urls 下标对齐。 */
     private fun List<Map<String, String>>.padTo(size: Int): List<Map<String, String>> =

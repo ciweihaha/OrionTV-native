@@ -30,9 +30,19 @@ object VersionUtils {
         val (aNums, aPre) = split(a)
         val (bNums, bPre) = split(b)
         for (i in 0 until maxOf(aNums.size, bNums.size)) {
-            val av = aNums.getOrElse(i) { 0 }
-            val bv = bNums.getOrElse(i) { 0 }
-            if (av != bv) return av.compareTo(bv)
+            // 第 105 轮：核心段与预发布数字段同口径按数字串比——原来
+            // toIntOrNull() ?: 0 把超 Int 的段当 0，9999999999.0.0 反而
+            // 小于 2.0.0。非数字段（非法版本）仍按 0 处理。
+            val av = aNums.getOrElse(i) { "0" }
+            val bv = bNums.getOrElse(i) { "0" }
+            val cmp = if (av.isNotEmpty() && av.all { it.isDigit() } &&
+                bv.isNotEmpty() && bv.all { it.isDigit() }
+            ) {
+                compareNumericStrings(av, bv)
+            } else {
+                (av.toIntOrNull() ?: 0).compareTo(bv.toIntOrNull() ?: 0)
+            }
+            if (cmp != 0) return cmp
         }
         // 数字段相同：无后缀（正式版）> 有后缀（预发布）
         if (aPre == null && bPre == null) return 0
@@ -80,11 +90,10 @@ object VersionUtils {
     /** 当前版本是否低于目标版本（即需要更新）。 */
     fun isOlderThan(current: String, target: String): Boolean = compare(current, target) < 0
 
-    private fun split(version: String): Pair<List<Int>, String?> {
+    private fun split(version: String): Pair<List<String>, String?> {
         val dash = version.indexOf('-')
         val core = if (dash >= 0) version.substring(0, dash) else version
         val pre = if (dash >= 0) version.substring(dash + 1) else null
-        val nums = core.split('.').map { it.toIntOrNull() ?: 0 }
-        return nums to pre
+        return core.split('.') to pre
     }
 }

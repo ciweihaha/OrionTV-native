@@ -69,6 +69,15 @@ class VersionUtilsTest {
     }
 
     @Test
+    fun `core numeric segments beyond Int range compare numerically`() {
+        // 第105轮：核心段原来 toIntOrNull() ?: 0，超 Int 的段被当 0，
+        // 9999999999.0.0 反而小于 2.0.0，更新判定会漏报。
+        assertTrue(VersionUtils.compare("9999999999.0.0", "2.0.0") > 0)
+        assertTrue(VersionUtils.compare("2.0.9999999999", "2.0.48") > 0)
+        assertEquals(0, VersionUtils.compare("2.0.00048", "2.0.48"))
+    }
+
+    @Test
     fun `isOlderThan detects need for update`() {
         assertTrue(VersionUtils.isOlderThan("1.7.2", "2.0.0"))
         assertFalse(VersionUtils.isOlderThan("2.0.0", "2.0.0"))
