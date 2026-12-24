@@ -88,15 +88,28 @@ fun choosePreferredSubtitleTrack(tracks: List<SubtitleTrackInfo>): Int? {
  */
 val SUPPORTED_SUBTITLE_EXTENSIONS = setOf("srt", "ass", "ssa", "vtt", "ttml", "xml", "dfxp")
 
-/** 该文件名是不是支持的外挂字幕（按扩展名，不区分大小写）。 */
-fun isSupportedSubtitleFile(name: String): Boolean {
-    val ext = name.substringAfterLast('.', "").lowercase()
-    return ext in SUPPORTED_SUBTITLE_EXTENSIONS
+/**
+ * 文件名扩展名（第 106 轮）：先剥查询串/片段、只取路径最后一段，
+ * 且点号前必须有主名、点号后必须有扩展名。旧实现直接
+ * substringAfterLast('.')：下载链接名 "movie.srt?token=…" 扩展名
+ * 变成 "srt?token=…" 认不出；无点文件名恰好叫 "srt"/"zip" 又会被
+ * 误认成字幕/压缩包；".srt" 这类只有扩展名的隐藏名同样误认。
+ */
+private fun subtitleExtension(name: String): String {
+    val clean = name.trim().substringBefore('?').substringBefore('#')
+    val base = clean.substringAfterLast('/').substringAfterLast('\\')
+    val dot = base.lastIndexOf('.')
+    if (dot <= 0 || dot == base.lastIndex) return ""
+    return base.substring(dot + 1).trim().lowercase()
 }
+
+/** 该文件名是不是支持的外挂字幕（按扩展名，不区分大小写）。 */
+fun isSupportedSubtitleFile(name: String): Boolean =
+    subtitleExtension(name) in SUPPORTED_SUBTITLE_EXTENSIONS
 
 /** 该文件名是不是字幕压缩包（.zip，Assrt 下载常是 zip，须解压再挑字幕文件）。 */
 fun isSubtitleZip(name: String): Boolean =
-    name.substringAfterLast('.', "").lowercase() == "zip"
+    subtitleExtension(name) == "zip"
 
 /**
  * 外挂字幕的 Media3 MIME 类型（可单测，返回 MIME 字符串本身，不引 Media3，
@@ -105,7 +118,7 @@ fun isSubtitleZip(name: String): Boolean =
  * .ttml/.xml/.dfxp → application/ttml+xml。不支持返回 null。
  */
 fun subtitleMimeType(fileName: String): String? =
-    when (fileName.substringAfterLast('.', "").lowercase()) {
+    when (subtitleExtension(fileName)) {
         "srt" -> "application/x-subrip"
         "vtt" -> "text/vtt"
         "ass", "ssa" -> "text/x-ssa"

@@ -192,5 +192,15 @@ class SubtitleTracksTest {
         assertTrue(isSubtitleZip("subs.zip"))
         assertTrue(isSubtitleZip("SUBS.ZIP"))
         assertFalse(isSubtitleZip("subs.srt"))
+        // 第 106 轮：下载链接名带查询串/片段、带路径仍认得出；
+        // 无点文件名恰好叫 srt/zip、只有扩展名的隐藏名不再误认。
+        assertTrue(isSupportedSubtitleFile("movie.srt?token=abc"))
+        assertTrue(isSupportedSubtitleFile("subs/movie.ASS#frag"))
+        assertTrue(isSubtitleZip("downloads\\subs.zip?x=1"))
+        assertEquals("application/x-subrip", subtitleMimeType("movie.srt?token=abc"))
+        assertFalse(isSupportedSubtitleFile("srt"))
+        assertFalse(isSubtitleZip("zip"))
+        assertFalse(isSupportedSubtitleFile(".srt"))
+        assertNull(subtitleMimeType("srt"))
     }
 }
