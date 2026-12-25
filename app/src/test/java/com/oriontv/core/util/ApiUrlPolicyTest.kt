@@ -66,4 +66,31 @@ class ApiUrlPolicyTest {
         assertEquals(ApiUrlPolicy.Check.PlainHttpLocal, ApiUrlPolicy.check("http://[fd12::1]"))
         assertEquals(ApiUrlPolicy.Check.Invalid, ApiUrlPolicy.check("http://[2001:db8::1"))
     }
+
+    @Test
+    fun `userinfo does not spoof local host`() {
+        // 第 107 轮：旧实现不剥 userinfo，@ 前的 127.0.0.1 被当 host
+        // 判局域网，真 host 是 @ 后的公网域名却不提示明文风险。
+        assertEquals(ApiUrlPolicy.Check.PlainHttpPublic, ApiUrlPolicy.check("http://127.0.0.1@example.com"))
+        assertEquals(ApiUrlPolicy.Check.PlainHttpPublic, ApiUrlPolicy.check("http://192.168.1.10@example.com:8080/api"))
+        assertEquals(ApiUrlPolicy.Check.PlainHttpPublic, ApiUrlPolicy.check("http://localhost@[2001:db8::1]"))
+        // 带账号的真局域网地址仍免提示（含 IPv6 回环）。
+        assertEquals(ApiUrlPolicy.Check.PlainHttpLocal, ApiUrlPolicy.check("http://user:pass@192.168.1.10:8080"))
+        assertEquals(ApiUrlPolicy.Check.PlainHttpLocal, ApiUrlPolicy.check("http://user@[::1]:8080"))
+        // @ 后无 host 即非法。
+        assertEquals(ApiUrlPolicy.Check.Invalid, ApiUrlPolicy.check("http://example.com@"))
+    }
+
+    @Test
+    fun `fragment trailing dot and link local`() {
+        // 第 107 轮：#片段、FQDN 尾点旧实现误判公网；169.254/16 链路
+        // 本地旧实现未认；IP 段越界（10.999.1.1）旧实现误判局域网。
+        assertEquals(ApiUrlPolicy.Check.PlainHttpLocal, ApiUrlPolicy.check("http://192.168.1.10#section"))
+        assertEquals(ApiUrlPolicy.Check.PlainHttpLocal, ApiUrlPolicy.check("http://localhost.:8080"))
+        assertEquals(ApiUrlPolicy.Check.PlainHttpLocal, ApiUrlPolicy.check("http://nas.local."))
+        assertEquals(ApiUrlPolicy.Check.PlainHttpLocal, ApiUrlPolicy.check("http://192.168.1.10."))
+        assertEquals(ApiUrlPolicy.Check.PlainHttpLocal, ApiUrlPolicy.check("http://169.254.1.5:8080"))
+        assertEquals(ApiUrlPolicy.Check.PlainHttpPublic, ApiUrlPolicy.check("http://10.999.1.1"))
+        assertEquals(ApiUrlPolicy.Check.PlainHttpPublic, ApiUrlPolicy.check("http://169.253.1.5"))
+    }
 }

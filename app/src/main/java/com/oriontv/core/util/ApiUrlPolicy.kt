@@ -43,9 +43,20 @@ object ApiUrlPolicy {
      * 从 authority（scheme 之后的部分）取 host：IPv6 字面地址按 [...] 取完整
      * host（含括号，供 [isLocalHost] 去括号判断）；未闭合的 `[` 即非法；
      * 其余按 : 截端口、按 / 与 ? 截路径。
+     *
+     * 第 107 轮：先剥 userinfo（最后一个 @ 之前）与 #片段——旧实现不剥，
+     * `http://127.0.0.1@公网域名` 把 userinfo 里的 127.0.0.1 当 host 判成
+     * 局域网、不提示明文风险（真 host 是 @ 后的公网域名）；反过来
+     * `http://user:pass@192.168.1.10` 把 user 当 host（无点）也判本地，
+     * 只是碰巧对。#片段不剥时 `http://192.168.1.10#x` 的 host 带 #、
+     * IP 段解析失败被误判公网。
      */
     internal fun extractHost(authority: String): String {
-        val hostPort = authority.substringBefore("/").substringBefore("?")
+        val hostPort = authority
+            .substringBefore("/")
+            .substringBefore("?")
+            .substringBefore("#")
+            .substringAfterLast("@")
         if (hostPort.startsWith("[")) {
             val end = hostPort.indexOf(']')
             if (end < 0) return ""
@@ -59,7 +70,9 @@ object ApiUrlPolicy {
      * 192.168.*、::1、*.local、单段主机名（无点，只在局域网解析）。
      */
     fun isLocalHost(host: String): Boolean {
-        val h = host.lowercase().trim().trim('[', ']')
+        // 第 107 轮：剥单个尾点（FQDN 写法 localhost. / nas.local. /
+        // 192.168.1.10. 旧实现全判公网、误提示）。
+        val h = host.lowercase().trim().trim('[', ']').removeSuffix(".")
         if (h == "localhost" || h == "::1") return true
         if (h.endsWith(".local")) return true
         // B14-P2-5：IPv6 字面地址（取完整 host 后才到这里）：含 : 即 IPv6，
@@ -77,13 +90,20 @@ object ApiUrlPolicy {
         }
         if (!h.contains('.')) return true
         val parts = h.split(".")
-        if (parts.size == 4 && parts.all { it.toIntOrNull() != null }) {
+        // 第 107 轮：四段须都在 0..255——旧实现只判能转 Int，
+        // 10.999.1.1 这类非法 IP 也判局域网免提示；另补链路本地
+        // 169.254/16（无 DHCP 时的局域网直连地址）。
+        if (parts.size == 4 && parts.all {
+                it.isNotEmpty() && it.all(Char::isDigit) && (it.toIntOrNull() ?: -1) in 0..255
+            }
+        ) {
             val a = parts[0].toInt()
             val b = parts[1].toInt()
             if (a == 10) return true
             if (a == 172 && b in 16..31) return true
             if (a == 192 && b == 168) return true
             if (a == 127) return true
+            if (a == 169 && b == 254) return true
         }
         return false
     }
